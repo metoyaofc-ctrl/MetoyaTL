@@ -4,7 +4,11 @@ const DEFAULT_ALLOWED = [
   "uploads.mangadex.org",
   "mangadex.network",
   "komiku.id",
+  "komiku.org",
+  "cdn.komiku.co.id",
+  "img.komiku.org",
   "voratoon.com",
+  "voratoon.id",
   "shinigami.ae",
 ];
 

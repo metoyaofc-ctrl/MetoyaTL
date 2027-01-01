@@ -8,7 +8,7 @@ on:
 jobs:
   scrape-updates:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -28,7 +28,11 @@ jobs:
         env:
           SCRAPER_DRY_RUN: ${{ secrets.SCRAPER_DRY_RUN || 'true' }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-          KOMIKU_BASE_URL: ${{ secrets.KOMIKU_BASE_URL || 'https://komiku.id' }}
-          VORATOON_BASE_URL: ${{ secrets.VORATOON_BASE_URL || 'https://voratoon.com' }}
-          VORATOON_PROXY: ${{ secrets.VORATOON_PROXY }}
+          MANGADEX_MAX_SERIES: ${{ secrets.MANGADEX_MAX_SERIES || '3' }}
+          MANGADEX_MAX_CHAPTERS: ${{ secrets.MANGADEX_MAX_CHAPTERS || '100' }}
+          KOMIKU_API_URL: ${{ secrets.KOMIKU_API_URL || 'https://api.komiku.org' }}
+          KOMIKU_BASE_URL: ${{ secrets.KOMIKU_BASE_URL || 'https://komiku.org' }}
+          VORATOON_API_LINK: ${{ secrets.VORATOON_API_LINK || 'https://api.voratoon.com' }}
+          VORATOON_LANDING_LINK: ${{ secrets.VORATOON_LANDING_LINK || 'https://voratoon.id' }}
+          VORATOON_LINK: ${{ secrets.VORATOON_LINK }}
         run: npm run scrape

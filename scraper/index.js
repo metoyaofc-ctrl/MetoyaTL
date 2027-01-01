@@ -8,9 +8,9 @@ import { fetchKomikuLatest } from "./sources/komiku.js";
 import { fetchVoratoonLatest } from "./sources/voratoon.js";
 
 const SOURCES = [
-  { name: "MangaDex API", runner: fetchMangaDexLatest },
-  { name: "Komiku", runner: fetchKomikuLatest },
-  { name: "Voratoon", runner: fetchVoratoonLatest },
+  { name: "MangaDex API", runner: () => fetchMangaDexLatest(Number(process.env.MANGADEX_MAX_SERIES || 3)) },
+  { name: "Komiku", runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 3)) },
+  { name: "Voratoon", runner: () => fetchVoratoonLatest(Number(process.env.VORATOON_MAX_SERIES || 3)) },
 ];
 
 async function runCycle() {
@@ -19,7 +19,7 @@ async function runCycle() {
 
   for (const source of SOURCES) {
     try {
-      const data = await source.runner(10);
+      const data = await source.runner();
       if (data.length === 0) {
         logger.warn(source.name, "Selesai dengan 0 item (cek detail diagnostic di atas).");
       } else {
