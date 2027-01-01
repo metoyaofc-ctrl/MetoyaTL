@@ -1,12 +1,27 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Search, ScrollText } from "lucide-react";
+import { fetchAllSeries } from "@/lib/catalog";
 import { getSeriesByType } from "@/lib/mock-data";
 import { SeriesCard } from "@/components/SeriesCard";
+import type { Series } from "@/types";
 
 export default function NovelsDirectoryPage() {
-  const allNovels = useMemo(() => getSeriesByType(["Novel"]), []);
+  const [allNovels, setAllNovels] = useState<Series[]>(() => getSeriesByType(["Novel"]));
+
+  useEffect(() => {
+    let active = true;
+    fetchAllSeries(60).then(({ items }) => {
+      if (active) {
+        const novels = items.filter((s) => s.type === "Novel");
+        if (novels.length > 0) setAllNovels(novels);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [query, setQuery] = useState("");
   const [genre, setGenre] = useState("ALL");
 

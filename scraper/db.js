@@ -33,11 +33,23 @@ export async function upsertUpdates(items) {
   for (const item of items) {
     const slug = item.slug || slugify(item.title);
     const chapterDocId = String(item.chapterNumber).replace(/\./g, "_");
+    const chapterPayload = {
+      id: `${slug}-ch-${chapterDocId}`,
+      number: item.chapterNumber,
+      title: item.chapterTitle || `Chapter ${item.chapterNumber}`,
+      releasedAt: item.releasedAt || new Date().toISOString(),
+      images: item.images || [],
+      sourceName: item.sourceName,
+      sourceUrl: item.sourceUrl || "",
+    };
 
     if (!firestore) {
       logger.info("db:dry-run", `Siap upsert: ${item.title} - Ch. ${item.chapterNumber}`, {
         source: item.sourceName,
         slug,
+        type: item.type,
+        hasCover: Boolean(item.coverUrl),
+        genres: item.genres?.length ?? 0,
         images: item.images?.length ?? 0,
       });
       saved++;
@@ -53,31 +65,50 @@ export async function upsertUpdates(items) {
       continue;
     }
 
+    const existingSeriesSnap = await seriesRef.get();
+    const existingSeries = existingSeriesSnap.exists ? existingSeriesSnap.data() : {};
+
+    const previewItem = {
+      id: chapterPayload.id,
+      number: chapterPayload.number,
+      title: chapterPayload.title,
+      releasedAt: chapterPayload.releasedAt,
+      sourceName: chapterPayload.sourceName,
+    };
+
+    const prevLatest = Array.isArray(existingSeries?.latestChapters)
+      ? existingSeries.latestChapters
+      : [];
+
+    const latestChapters = [
+      previewItem,
+      ...prevLatest.filter((c) => Number(c.number) !== Number(previewItem.number)),
+    ]
+      .sort((a, b) => Number(b.number) - Number(a.number))
+      .slice(0, 3);
+
     await seriesRef.set(
       {
+        id: slug,
         slug,
-        title: item.title,
-        altTitles: item.altTitles || [],
-        type: item.type || "Manga",
-        status: item.status || "Ongoing",
-        genres: item.genres || [],
-        synopsis: item.synopsis || "",
-        coverUrl: item.coverUrl || "",
-        updatedAt: item.releasedAt || new Date().toISOString(),
+        title: item.title || existingSeries?.title || slug,
+        altTitles: item.altTitles?.length ? item.altTitles : existingSeries?.altTitles || [],
+        type: item.type || existingSeries?.type || "Manga",
+        status: item.status || existingSeries?.status || "Ongoing",
+        author: item.author || existingSeries?.author || "Unknown",
+        artist: item.artist || existingSeries?.artist || "",
+        rating: existingSeries?.rating ?? 4.7,
+        genres: item.genres?.length ? item.genres : existingSeries?.genres || [],
+        synopsis: item.synopsis || existingSeries?.synopsis || "",
+        coverUrl: item.coverUrl || existingSeries?.coverUrl || "",
+        updatedAt: chapterPayload.releasedAt,
         sourceName: item.sourceName,
+        latestChapters,
       },
       { merge: true }
     );
 
-    await chapterRef.set({
-      number: item.chapterNumber,
-      title: item.chapterTitle || `Chapter ${item.chapterNumber}`,
-      releasedAt: item.releasedAt || new Date().toISOString(),
-      images: item.images || [],
-      sourceName: item.sourceName,
-      sourceUrl: item.sourceUrl || "",
-    });
-
+    await chapterRef.set(chapterPayload);
     saved++;
   }
 

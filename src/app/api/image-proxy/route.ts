@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const DEFAULT_ALLOWED = ["uploads.mangadex.org", "komiku.id", "voratoon.com", "shinigami.ae"];
+const DEFAULT_ALLOWED = [
+  "uploads.mangadex.org",
+  "mangadex.network",
+  "komiku.id",
+  "voratoon.com",
+  "shinigami.ae",
+];
 
 function getAllowedHosts(): string[] {
   const envList = process.env.IMAGE_PROXY_ALLOWED_HOSTS;

@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Filter, Check, X, RotateCcw, Search } from "lucide-react";
-import { ALL_GENRES, getSeriesByType } from "@/lib/mock-data";
+import { fetchAllSeries, getGenresFromSeries } from "@/lib/catalog";
+import { getSeriesByType } from "@/lib/mock-data";
 import { SeriesCard } from "@/components/SeriesCard";
-import type { ComicType, FilterState } from "@/types";
+import type { ComicType, FilterState, Series } from "@/types";
 import { cn } from "@/lib/utils";
 
 const COMIC_TYPES: ComicType[] = ["Manga", "Manhwa", "Manhua"];
@@ -16,7 +17,21 @@ function nextFilterState(current: FilterState): FilterState {
 }
 
 export default function ComicsDirectoryPage() {
-  const allComics = useMemo(() => getSeriesByType(COMIC_TYPES), []);
+  const [allComics, setAllComics] = useState<Series[]>(() => getSeriesByType(COMIC_TYPES));
+
+  useEffect(() => {
+    let active = true;
+    fetchAllSeries(60).then(({ items }) => {
+      if (active) {
+        setAllComics(items.filter((s) => COMIC_TYPES.includes(s.type as ComicType)));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const allGenres = useMemo(() => getGenresFromSeries(allComics), [allComics]);
   const [typeFilters, setTypeFilters] = useState<Record<ComicType, FilterState>>({
     Manga: "neutral",
     Manhwa: "neutral",
@@ -115,7 +130,7 @@ export default function ComicsDirectoryPage() {
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-dark dark:text-white"
             >
               <option value="ALL">Semua Genre</option>
-              {ALL_GENRES.map((g) => (
+              {allGenres.map((g) => (
                 <option key={g} value={g}>{g}</option>
               ))}
             </select>

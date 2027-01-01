@@ -4,16 +4,33 @@ import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Bookmark, BookmarkCheck, ArrowUpDown, BookOpen, Star, Clock, ArrowLeft } from "lucide-react";
+import { fetchSeriesBySlug } from "@/lib/catalog";
 import { getSeriesBySlug } from "@/lib/mock-data";
 import { useAuth } from "@/contexts/AuthContext";
 import { fetchBookmarks, formatFirestoreError, toggleBookmarkItem } from "@/lib/store";
 import { CommentsSection } from "@/components/CommentsSection";
-import { cn, formatRelativeTime, getTypeBadgeClasses } from "@/lib/utils";
+import { cn, formatRelativeTime, getTypeBadgeClasses, resolveImageSrc } from "@/lib/utils";
+import type { Series } from "@/types";
 
 export default function SeriesDetailPage() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug ?? "";
-  const series = getSeriesBySlug(slug);
+  const [series, setSeries] = useState<Series | null>(() => getSeriesBySlug(slug) ?? null);
+  const [loadingSeries, setLoadingSeries] = useState(() => !getSeriesBySlug(slug));
+
+  useEffect(() => {
+    let active = true;
+    fetchSeriesBySlug(slug)
+      .then((data) => {
+        if (active) setSeries(data);
+      })
+      .finally(() => {
+        if (active) setLoadingSeries(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug]);
 
   const { user, openAuthModal } = useAuth();
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
@@ -48,6 +65,14 @@ export default function SeriesDetailPage() {
     if (!series) return [];
     return [...series.chapters].sort((a, b) => (sortOrder === "desc" ? b.number - a.number : a.number - b.number));
   }, [series, sortOrder]);
+
+  if (loadingSeries) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-24 text-center text-sm text-slate-400">
+        Memuat detail judul...
+      </div>
+    );
+  }
 
   if (!series) {
     return (
@@ -103,7 +128,7 @@ export default function SeriesDetailPage() {
       <section className="mb-8 flex flex-col gap-6 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:p-7 dark:border-surface-border dark:bg-surface-card">
         <div className="mx-auto w-48 shrink-0 sm:mx-0 sm:w-56">
           <div className="overflow-hidden rounded-xl border border-slate-200 shadow-md dark:border-surface-border">
-            <img src={series.coverUrl} alt={series.title} className="aspect-[5/7] w-full object-cover" />
+            <img src={resolveImageSrc(series.coverUrl)} alt={series.title} className="aspect-[5/7] w-full object-cover" />
           </div>
         </div>
 

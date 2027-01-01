@@ -1,11 +1,11 @@
 import React from "react";
 import Link from "next/link";
-import { Flame, ArrowRight, BookOpen, ScrollText } from "lucide-react";
+import { Flame, BookOpen, ScrollText } from "lucide-react";
 import { getSortedLatestUpdates } from "@/lib/mock-data";
-import { SeriesCard } from "@/components/SeriesCard";
+import { LatestUpdatesSection } from "@/components/LatestUpdatesSection";
 
 export default function HomePage() {
-  const latestUpdates = getSortedLatestUpdates();
+  const initialUpdates = getSortedLatestUpdates();
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
@@ -35,24 +35,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section>
-        <div className="mb-5 flex items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white">Update Terbaru</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Rilis terbaru dari Manga, Manhwa, Manhua, dan Novel</p>
-          </div>
-          <Link href="/comics" className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline dark:text-brand-400">
-            Lihat Direktori
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-          {latestUpdates.map((series) => (
-            <SeriesCard key={series.id} series={series} />
-          ))}
-        </div>
-      </section>
+      <LatestUpdatesSection initialItems={initialUpdates} />
     </div>
   );
 }

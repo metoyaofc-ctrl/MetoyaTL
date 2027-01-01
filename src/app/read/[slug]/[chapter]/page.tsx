@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
+import { fetchSeriesBySlug } from "@/lib/catalog";
 import { getSeriesBySlug } from "@/lib/mock-data";
 import { useAuth } from "@/contexts/AuthContext";
 import { recordHistoryItem } from "@/lib/store";
@@ -11,6 +12,7 @@ import { ReaderToolbar } from "@/components/ReaderToolbar";
 import { AutoNextBar } from "@/components/AutoNextBar";
 import { CommentsSection } from "@/components/CommentsSection";
 import { resolveImageSrc } from "@/lib/utils";
+import type { Series } from "@/types";
 
 export default function ReaderPage() {
   const params = useParams<{ slug: string; chapter: string }>();
@@ -18,7 +20,22 @@ export default function ReaderPage() {
   const chapterNum = Number(params?.chapter);
 
   const { user } = useAuth();
-  const series = getSeriesBySlug(slug);
+  const [series, setSeries] = useState<Series | null>(() => getSeriesBySlug(slug) ?? null);
+  const [loadingSeries, setLoadingSeries] = useState(() => !getSeriesBySlug(slug));
+
+  useEffect(() => {
+    let active = true;
+    fetchSeriesBySlug(slug)
+      .then((data) => {
+        if (active) setSeries(data);
+      })
+      .finally(() => {
+        if (active) setLoadingSeries(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug]);
 
   const sortedAsc = useMemo(() => {
     if (!series) return [];
@@ -45,6 +62,14 @@ export default function ReaderPage() {
       console.error("Gagal menyimpan history bacaan:", err);
     });
   }, [user, series, currentChapter]);
+
+  if (loadingSeries) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-24 text-center text-sm text-slate-400">
+        Memuat chapter...
+      </div>
+    );
+  }
 
   if (!series || !currentChapter) {
     return (

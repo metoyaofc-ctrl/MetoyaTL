@@ -3,7 +3,7 @@
 import React from "react";
 import Link from "next/link";
 import type { Series } from "@/types";
-import { cn, formatRelativeTime, getTypeBadgeClasses } from "@/lib/utils";
+import { cn, formatRelativeTime, getTypeBadgeClasses, resolveImageSrc } from "@/lib/utils";
 
 interface SeriesCardProps {
   series: Series;
@@ -16,7 +16,7 @@ export function SeriesCard({ series }: SeriesCardProps) {
     <article className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:border-brand-500/40 hover:shadow-lg dark:border-surface-border dark:bg-surface-card dark:hover:border-brand-500/40">
       <Link href={`/series/${series.slug}`} className="relative aspect-[5/7] w-full overflow-hidden bg-slate-900">
         <img
-          src={series.coverUrl}
+          src={resolveImageSrc(series.coverUrl)}
           alt={series.title}
           loading="lazy"
           decoding="async"
