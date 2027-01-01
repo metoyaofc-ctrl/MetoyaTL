@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Bookmark, History, User, Clock } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { fetchBookmarks, fetchHistory } from "@/lib/store";
+import { fetchBookmarks, fetchHistory, formatFirestoreError } from "@/lib/store";
 import type { BookmarkItem, HistoryItem } from "@/types";
 import { cn, formatRelativeTime, getTypeBadgeClasses } from "@/lib/utils";
 
@@ -18,6 +18,7 @@ function ProfileContent() {
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const paramTab = searchParams.get("tab");
@@ -27,10 +28,15 @@ function ProfileContent() {
   useEffect(() => {
     if (!user) return;
     setLoading(true);
+    setErrorMsg(null);
     Promise.all([fetchBookmarks(user.uid), fetchHistory(user.uid)])
       .then(([bm, hist]) => {
         setBookmarks(bm);
         setHistory(hist);
+      })
+      .catch((err) => {
+        console.error("Gagal memuat profil:", err);
+        setErrorMsg(formatFirestoreError(err));
       })
       .finally(() => setLoading(false));
   }, [user]);
@@ -91,6 +97,12 @@ function ProfileContent() {
           History Bacaan ({history.length})
         </button>
       </div>
+
+      {errorMsg && (
+        <div className="mb-5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-600 dark:text-rose-300">
+          {errorMsg}
+        </div>
+      )}
 
       {loading ? (
         <p className="py-12 text-center text-sm text-slate-400">Memuat data...</p>

@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { MessageSquare, Send } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { fetchComments, postComment } from "@/lib/store";
+import { fetchComments, formatFirestoreError, postComment } from "@/lib/store";
 import { formatRelativeTime } from "@/lib/utils";
 import type { CommentItem } from "@/types";
 
@@ -19,13 +19,19 @@ export function CommentsSection({ seriesSlug, chapterNumber = null, title = "Kom
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setErrorMsg(null);
     fetchComments(seriesSlug, chapterNumber)
       .then((list) => {
         if (active) setComments(list);
+      })
+      .catch((err) => {
+        console.error("Gagal memuat komentar:", err);
+        if (active) setErrorMsg(formatFirestoreError(err));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -44,6 +50,7 @@ export function CommentsSection({ seriesSlug, chapterNumber = null, title = "Kom
     const clean = text.trim();
     if (!clean) return;
     setSubmitting(true);
+    setErrorMsg(null);
     try {
       const created = await postComment({
         seriesSlug,
@@ -56,6 +63,9 @@ export function CommentsSection({ seriesSlug, chapterNumber = null, title = "Kom
       });
       setComments((prev) => [created, ...prev]);
       setText("");
+    } catch (err) {
+      console.error("Gagal mengirim komentar:", err);
+      setErrorMsg(formatFirestoreError(err));
     } finally {
       setSubmitting(false);
     }
@@ -102,6 +112,12 @@ export function CommentsSection({ seriesSlug, chapterNumber = null, title = "Kom
           </button>
         </div>
       </form>
+
+      {errorMsg && (
+        <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-600 dark:text-rose-300">
+          {errorMsg}
+        </div>
+      )}
 
       {loading ? (
         <p className="py-4 text-center text-sm text-slate-400">Memuat komentar...</p>

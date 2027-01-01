@@ -41,6 +41,8 @@ export default function ReaderPage() {
       chapterNumber: currentChapter.number,
       chapterTitle: currentChapter.title,
       readAt: new Date().toISOString(),
+    }).catch((err) => {
+      console.error("Gagal menyimpan history bacaan:", err);
     });
   }, [user, series, currentChapter]);
 

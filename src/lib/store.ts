@@ -92,17 +92,43 @@ export async function recordHistoryItem(userId: string, item: HistoryItem): Prom
   safeWrite(HISTORY_KEY, map);
 }
 
+export function formatFirestoreError(err: unknown): string {
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code)
+      : "";
+
+  if (code === "permission-denied") {
+    return "Akses Firestore ditolak (permission-denied). Pastikan isi file firestore.rules sudah di-copy dan di-Publish di Firebase Console → Firestore Database → Rules.";
+  }
+  if (code === "not-found") {
+    return "Database Firestore belum dibuat. Buka Firebase Console → Build → Firestore Database → Create database.";
+  }
+  if (code === "failed-precondition") {
+    return "Query Firestore membutuhkan konfigurasi index atau database belum siap.";
+  }
+  if (code === "unavailable") {
+    return "Tidak dapat terhubung ke Firestore. Periksa koneksi internet Anda.";
+  }
+  return err instanceof Error ? err.message : "Terjadi kesalahan saat mengakses database.";
+}
+
 export async function fetchComments(
   seriesSlug: string,
   chapterNumber?: number | null
 ): Promise<CommentItem[]> {
   if (isFirebaseConfigured && db) {
-    const constraints = [where("seriesSlug", "==", seriesSlug), orderBy("createdAt", "desc")];
-    const snap = await getDocs(query(collection(db, "comments"), ...constraints));
-    const all = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CommentItem, "id">) }));
-    return chapterNumber == null
-      ? all.filter((c) => c.chapterNumber == null)
-      : all.filter((c) => c.chapterNumber === chapterNumber);
+    // Tanpa orderBy di query Firestore agar tidak membutuhkan composite index manual
+    const snap = await getDocs(
+      query(collection(db, "comments"), where("seriesSlug", "==", seriesSlug))
+    );
+    const all = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CommentItem, "id">) }))
+      .filter((c) =>
+        chapterNumber == null ? c.chapterNumber == null : c.chapterNumber === chapterNumber
+      )
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return all;
   }
 
   const all = safeRead<CommentItem[]>(COMMENTS_KEY, INITIAL_COMMENTS);

@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import { Bookmark, BookmarkCheck, ArrowUpDown, BookOpen, Star, Clock, ArrowLeft } from "lucide-react";
 import { getSeriesBySlug } from "@/lib/mock-data";
 import { useAuth } from "@/contexts/AuthContext";
-import { fetchBookmarks, toggleBookmarkItem } from "@/lib/store";
+import { fetchBookmarks, formatFirestoreError, toggleBookmarkItem } from "@/lib/store";
 import { CommentsSection } from "@/components/CommentsSection";
 import { cn, formatRelativeTime, getTypeBadgeClasses } from "@/lib/utils";
 
@@ -19,16 +19,26 @@ export default function SeriesDetailPage() {
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user || !series) {
       setIsBookmarked(false);
+      setBookmarkError(null);
       return;
     }
     let active = true;
-    fetchBookmarks(user.uid).then((list) => {
-      if (active) setIsBookmarked(list.some((b) => b.seriesId === series.id));
-    });
+    fetchBookmarks(user.uid)
+      .then((list) => {
+        if (active) {
+          setIsBookmarked(list.some((b) => b.seriesId === series.id));
+          setBookmarkError(null);
+        }
+      })
+      .catch((err) => {
+        console.error("Gagal memuat bookmark:", err);
+        if (active) setBookmarkError(formatFirestoreError(err));
+      });
     return () => {
       active = false;
     };
@@ -60,6 +70,7 @@ export default function SeriesDetailPage() {
       return;
     }
     setBookmarkBusy(true);
+    setBookmarkError(null);
     try {
       const updated = await toggleBookmarkItem(
         user.uid,
@@ -74,6 +85,9 @@ export default function SeriesDetailPage() {
         isBookmarked
       );
       setIsBookmarked(updated.some((b) => b.seriesId === series.id));
+    } catch (err) {
+      console.error("Gagal menyimpan bookmark:", err);
+      setBookmarkError(formatFirestoreError(err));
     } finally {
       setBookmarkBusy(false);
     }
@@ -160,6 +174,12 @@ export default function SeriesDetailPage() {
               {isBookmarked ? <><BookmarkCheck className="h-4 w-4" />Tersimpan</> : <><Bookmark className="h-4 w-4" />Bookmark</>}
             </button>
           </div>
+
+          {bookmarkError && (
+            <p className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-600 dark:text-rose-300">
+              {bookmarkError}
+            </p>
+          )}
         </div>
       </section>
 
