@@ -4,6 +4,7 @@ import { logger } from "./logger.js";
 import { formatHttpError, getOptionalProxyConfig } from "./utils.js";
 import { initDatabase, upsertUpdates } from "./db.js";
 import { fetchMangaDexLatest } from "./sources/mangadex.js";
+import { fetchBloggerMetoyaLatest } from "./sources/blogger-metoya.js";
 import { fetchShinigamiLatest } from "./sources/shinigami.js";
 import { fetchKomikuLatest } from "./sources/komiku.js";
 import { fetchVoratoonLatest } from "./sources/voratoon.js";
@@ -24,6 +25,12 @@ const SOURCES = [
     name: "MangaDex API",
     enabled: true,
     runner: () => fetchMangaDexLatest(),
+  },
+  {
+    name: "Blogger Metoya",
+    enabled: isSourceEnabled("ENABLE_BLOGGER"),
+    reasonOff: "ENABLE_BLOGGER diset false",
+    runner: () => fetchBloggerMetoyaLatest(),
   },
   {
     name: "Shinigami",

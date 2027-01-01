@@ -15,6 +15,11 @@ const DEFAULT_ALLOWED = [
   "image.komiku.to",
   "komiku.id",
   "cdn.komiku.co.id",
+  "metoya.blogspot.com",
+  "blogspot.com",
+  "bp.blogspot.com",
+  "blogger.googleusercontent.com",
+  "googleusercontent.com",
 ];
 
 function getAllowedHosts(): string[] {

@@ -2,6 +2,8 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // 1. Katalog komik/novel & chapter boleh dibaca semua pengunjung
+    //    Penulisan hanya melalui backend scraper (Firebase Admin SDK)
     match /series/{seriesId} {
       allow read: if true;
       allow write: if false;
@@ -12,6 +14,7 @@ service cloud.firestore {
       }
     }
 
+    // 2. Bookmark & History bersifat pribadi per user (hanya pemilik akun)
     match /users/{userId}/bookmarks/{seriesId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
@@ -20,15 +23,31 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
 
+    // 3. Komentar per chapter/judul pada threadKey unik: comments/{threadKey}/items/{commentId}
+    match /comments/{threadKey}/items/{commentId} {
+      allow read: if true;
+      allow create: if request.auth != null
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.content is string
+                    && request.resource.data.content.size() >= 1
+                    && request.resource.data.content.size() <= 1000;
+      allow delete: if request.auth != null
+                    && resource.data.uid == request.auth.uid;
+      allow update: if false;
+    }
+
+    // Kompatibilitas komentar lama (koleksi datar comments/{commentId})
     match /comments/{commentId} {
       allow read: if true;
       allow create: if request.auth != null
-                    && request.resource.data.userId == request.auth.uid
+                    && (request.resource.data.uid == request.auth.uid
+                        || request.resource.data.userId == request.auth.uid)
                     && request.resource.data.content is string
-                    && request.resource.data.content.size() > 0
-                    && request.resource.data.content.size() <= 1500;
-      allow update, delete: if request.auth != null
-                            && resource.data.userId == request.auth.uid;
+                    && request.resource.data.content.size() >= 1
+                    && request.resource.data.content.size() <= 1000;
+      allow delete: if request.auth != null
+                    && (resource.data.uid == request.auth.uid
+                        || resource.data.userId == request.auth.uid);
     }
   }
 }

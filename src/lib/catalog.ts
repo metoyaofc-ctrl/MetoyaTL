@@ -15,7 +15,49 @@ import type { ChapterSummary, Series, SeriesType } from "@/types";
 
 export const DEFAULT_CATALOG_PAGE_SIZE = 200;
 
-function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
+export function normalizeSearchText(text = ""): string {
+  return String(text ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseChapterArray(seriesId: string, rawList: unknown): ChapterSummary[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.map((ch) => {
+    const obj = (ch || {}) as Record<string, unknown>;
+    return {
+      id: typeof obj.id === "string" ? obj.id : `${seriesId}-ch-${obj.number}`,
+      number: Number(obj.number ?? 0),
+      title: typeof obj.title === "string" ? obj.title : `Chapter ${obj.number ?? ""}`,
+      releasedAt: typeof obj.releasedAt === "string" ? obj.releasedAt : new Date().toISOString(),
+      images: Array.isArray(obj.images)
+        ? obj.images.filter((u): u is string => typeof u === "string")
+        : undefined,
+      content: Array.isArray(obj.content)
+        ? obj.content.filter((p): p is string => typeof p === "string")
+        : undefined,
+      contentHtml: typeof obj.contentHtml === "string" ? obj.contentHtml : undefined,
+      source: typeof obj.source === "string" ? obj.source : undefined,
+      sourceName: typeof obj.sourceName === "string" ? obj.sourceName : undefined,
+      language: obj.language === "ENG" ? "ENG" : obj.language === "INA" ? "INA" : undefined,
+      mangadexChapterId:
+        typeof obj.mangadexChapterId === "string" ? obj.mangadexChapterId : undefined,
+      pagesFetchedAt:
+        typeof obj.pagesFetchedAt === "string" ? obj.pagesFetchedAt : undefined,
+    };
+  });
+}
+
+/**
+ * Normalisasi kompatibel untuk dokumen komik LAMA maupun BARU di Firestore:
+ * - Tidak membuang dokumen lama yang belum punya `normalizedTitle`, `altTitles`, atau `latestChapters`.
+ * - Mendukung kedua format chapter: array bundel `chapters` maupun `latestChapters`.
+ */
+export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>): Series {
   const title = typeof raw.title === "string" && raw.title.trim() ? raw.title : id;
   const type = (
     raw.type === "Manga" ||
@@ -26,20 +68,9 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
       : "Manga"
   ) as SeriesType;
 
-  const latestChaptersRaw = Array.isArray(raw.latestChapters) ? raw.latestChapters : [];
-  const chapters: ChapterSummary[] = latestChaptersRaw.map((ch) => {
-    const obj = (ch || {}) as Record<string, unknown>;
-    return {
-      id: typeof obj.id === "string" ? obj.id : `${id}-ch-${obj.number}`,
-      number: Number(obj.number ?? 0),
-      title: typeof obj.title === "string" ? obj.title : `Chapter ${obj.number ?? ""}`,
-      releasedAt: typeof obj.releasedAt === "string" ? obj.releasedAt : new Date().toISOString(),
-      source: typeof obj.source === "string" ? obj.source : undefined,
-      sourceName: typeof obj.sourceName === "string" ? obj.sourceName : undefined,
-      mangadexChapterId:
-        typeof obj.mangadexChapterId === "string" ? obj.mangadexChapterId : undefined,
-    };
-  });
+  const bundledChapters = parseChapterArray(id, raw.chapters);
+  const latestChapters = parseChapterArray(id, raw.latestChapters);
+  const chapters = latestChapters.length > 0 ? latestChapters : bundledChapters.slice(-3);
 
   const coverUrl =
     typeof raw.cover === "string" && raw.cover.trim()
@@ -48,16 +79,22 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
       ? raw.coverUrl
       : generateCoverSvg(title, type, "#0f172a", "#312e81", "#818cf8", type);
 
+  const language: "INA" | "ENG" =
+    raw.language === "ENG" ? "ENG" : "INA";
+
   return {
     id,
     slug: typeof raw.slug === "string" && raw.slug.trim() ? raw.slug : id,
     title,
     normalizedTitle:
-      typeof raw.normalizedTitle === "string" ? raw.normalizedTitle : undefined,
+      typeof raw.normalizedTitle === "string" && raw.normalizedTitle.trim()
+        ? raw.normalizedTitle
+        : normalizeSearchText(title),
     altTitles: Array.isArray(raw.altTitles)
       ? raw.altTitles.filter((a): a is string => typeof a === "string")
       : [],
     type,
+    language,
     status:
       raw.status === "Completed" || raw.status === "Hiatus" ? raw.status : "Ongoing",
     author: typeof raw.author === "string" && raw.author.trim() ? raw.author : "Unknown",
@@ -85,10 +122,6 @@ export interface CatalogPageResult {
   hasMore: boolean;
 }
 
-/**
- * Mengambil katalog berpaginasi (default 200 item/halaman) melalui `/api/comics`
- * (cached s-maxage=300 di Edge CDN Vercel) dengan fallback ke Firestore client SDK / MOCK_SERIES.
- */
 export async function fetchAllSeries(
   maxItems = DEFAULT_CATALOG_PAGE_SIZE,
   options: { skipApiCache?: boolean; after?: string } = {}
@@ -142,7 +175,12 @@ export async function fetchAllSeries(
       }
     }
 
-    const snap = await getDocs(q);
+    let snap = await getDocs(q);
+
+    // Fallback tanpa orderBy agar dokumen lama yang tidak memiliki `updatedAt` tetap terbaca
+    if (snap.empty && !options.after) {
+      snap = await getDocs(query(collection(db, "series"), limit(maxItems + 1)));
+    }
 
     if (snap.empty && !options.after) {
       return {
@@ -155,9 +193,14 @@ export async function fetchAllSeries(
 
     const hasMore = snap.docs.length > maxItems;
     const pageDocs = hasMore ? snap.docs.slice(0, maxItems) : snap.docs;
-    const items = pageDocs.map((d) =>
-      normalizeSeriesDoc(d.id, d.data() as Record<string, unknown>)
-    );
+    const seen = new Set<string>();
+    const items: Series[] = [];
+    for (const d of pageDocs) {
+      const normalized = normalizeSeriesDocument(d.id, d.data() as Record<string, unknown>);
+      if (seen.has(normalized.slug)) continue;
+      seen.add(normalized.slug);
+      items.push(normalized);
+    }
     const nextCursor = hasMore ? pageDocs[pageDocs.length - 1]?.id || null : null;
 
     return { items, source: "firestore", nextCursor, hasMore };
@@ -179,42 +222,24 @@ export async function fetchSeriesBySlug(slug: string): Promise<Series | null> {
     try {
       const seriesSnap = await getDoc(doc(db, "series", slug));
       if (seriesSnap.exists()) {
-        const base = normalizeSeriesDoc(
-          seriesSnap.id,
-          seriesSnap.data() as Record<string, unknown>
-        );
+        const raw = seriesSnap.data() as Record<string, unknown>;
+        const base = normalizeSeriesDocument(seriesSnap.id, raw);
+
+        // Gabungkan array bundel `chapters` (jika ada) dengan subkoleksi `series/{slug}/chapters`
+        const bundled = parseChapterArray(seriesSnap.id, raw.chapters);
         const chapSnap = await getDocs(collection(db, "series", slug, "chapters"));
-        const chapters: ChapterSummary[] = chapSnap.docs
-          .map((d) => {
-            const c = d.data() as Record<string, unknown>;
-            return {
-              id: typeof c.id === "string" ? c.id : d.id,
-              number: Number(c.number ?? 0),
-              title: typeof c.title === "string" ? c.title : `Chapter ${c.number ?? ""}`,
-              releasedAt:
-                typeof c.releasedAt === "string"
-                  ? c.releasedAt
-                  : new Date().toISOString(),
-              images: Array.isArray(c.images)
-                ? c.images.filter((u): u is string => typeof u === "string")
-                : undefined,
-              content: Array.isArray(c.content)
-                ? c.content.filter((p): p is string => typeof p === "string")
-                : undefined,
-              source: typeof c.source === "string" ? c.source : undefined,
-              sourceName:
-                typeof c.sourceName === "string" ? c.sourceName : undefined,
-              mangadexChapterId:
-                typeof c.mangadexChapterId === "string"
-                  ? c.mangadexChapterId
-                  : undefined,
-              pagesFetchedAt:
-                typeof c.pagesFetchedAt === "string"
-                  ? c.pagesFetchedAt
-                  : undefined,
-            };
-          })
-          .sort((a, b) => a.number - b.number);
+        const subChapters = chapSnap.docs.map((d) =>
+          parseChapterArray(seriesSnap.id, [{ id: d.id, ...d.data() }])[0]
+        );
+
+        const mergedMap = new Map<string, ChapterSummary>();
+        for (const ch of [...bundled, ...subChapters]) {
+          if (!ch) continue;
+          const key = `${ch.source || "default"}::${ch.number}`;
+          mergedMap.set(key, ch);
+        }
+
+        const chapters = Array.from(mergedMap.values()).sort((a, b) => a.number - b.number);
 
         return {
           ...base,

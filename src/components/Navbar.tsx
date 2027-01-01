@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -14,11 +14,12 @@ import {
   History,
   Menu,
   X,
+  Loader2,
 } from "lucide-react";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { MOCK_SERIES } from "@/lib/mock-data";
-import { cn, getTypeBadgeClasses } from "@/lib/utils";
+import { cn, getTypeBadgeClasses, resolveImageSrc } from "@/lib/utils";
+import type { Series } from "@/types";
 
 export function Navbar() {
   const pathname = usePathname();
@@ -26,6 +27,11 @@ export function Navbar() {
   const { user, openAuthModal, logout } = useAuth();
 
   const [query, setQuery] = useState("");
+  const [searchType, setSearchType] = useState<"all" | "comic" | "novel">("all");
+  const [searchLang, setSearchLang] = useState<"ALL" | "INA" | "ENG">("ALL");
+  const [results, setResults] = useState<Series[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -33,15 +39,52 @@ export function Navbar() {
   const searchRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
 
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    return MOCK_SERIES.filter(
-      (s) =>
-        s.title.toLowerCase().includes(q) ||
-        s.altTitles.some((a) => a.toLowerCase().includes(q))
-    ).slice(0, 6);
-  }, [query]);
+  // Pencarian debounced 250 ms ke endpoint server ter-cache `/api/search`
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResults([]);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearching(true);
+    setSearchError(null);
+
+    const timer = setTimeout(async () => {
+      try {
+        const qs = new URLSearchParams({
+          q: trimmed,
+          type: searchType,
+          lang: searchLang,
+        });
+        const res = await fetch(`/api/search?${qs.toString()}`);
+        const json = (await res.json()) as { items?: Series[]; error?: string };
+        if (!res.ok) {
+          throw new Error(json.error || "Pencarian gagal dimuat.");
+        }
+        if (!cancelled) {
+          setResults(Array.isArray(json.items) ? json.items : []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setResults([]);
+          setSearchError(
+            err instanceof Error ? err.message : "Gagal memuat hasil pencarian."
+          );
+        }
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, searchType, searchLang]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -104,18 +147,65 @@ export function Navbar() {
               setQuery(e.target.value);
               setSearchOpen(true);
             }}
-            placeholder="Cari judul komik atau novel..."
+            placeholder="Cari judul, alt title, author..."
             className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-sm text-slate-900 outline-none transition focus:border-brand-500 focus:bg-white dark:border-surface-border dark:bg-surface-card dark:text-white dark:focus:bg-surface-card"
           />
           {searchOpen && query.trim().length > 0 && (
             <div className="absolute left-0 right-0 top-11 z-50 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-surface-border dark:bg-surface-card">
-              {results.length === 0 ? (
+              {/* Filter Tab Komik/Novel + Bahasa */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-100 px-2.5 py-2 dark:border-surface-border">
+                <div className="flex gap-1">
+                  {(["all", "comic", "novel"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setSearchType(t)}
+                      className={cn(
+                        "rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase transition",
+                        searchType === t
+                          ? "bg-brand-600 text-white"
+                          : "text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                      )}
+                    >
+                      {t === "all" ? "Semua" : t === "comic" ? "Komik" : "Novel"}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-1">
+                  {(["ALL", "INA", "ENG"] as const).map((l) => (
+                    <button
+                      key={l}
+                      type="button"
+                      onClick={() => setSearchLang(l)}
+                      className={cn(
+                        "rounded-md px-1.5 py-0.5 text-[10px] font-semibold transition",
+                        searchLang === l
+                          ? "bg-emerald-600 text-white"
+                          : "text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                      )}
+                    >
+                      {l === "ALL" ? "All" : l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {searching ? (
+                <div className="flex items-center justify-center gap-2 p-4 text-xs text-slate-400">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Mencari...
+                </div>
+              ) : searchError ? (
+                <p className="p-3 text-center text-xs text-rose-500 dark:text-rose-300">
+                  {searchError}
+                </p>
+              ) : results.length === 0 ? (
                 <p className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
                   Tidak ada hasil untuk &ldquo;{query}&rdquo;.
                 </p>
               ) : (
-                <ul className="divide-y divide-slate-100 dark:divide-surface-border">
-                  {results.map((item) => (
+                <ul className="max-h-80 divide-y divide-slate-100 overflow-y-auto dark:divide-surface-border">
+                  {results.slice(0, 8).map((item) => (
                     <li key={item.id}>
                       <Link
                         href={`/series/${item.slug}`}
@@ -125,14 +215,31 @@ export function Navbar() {
                         }}
                         className="flex items-center gap-3 p-2.5 transition hover:bg-slate-50 dark:hover:bg-slate-800/70"
                       >
-                        <img src={item.coverUrl} alt={item.title} className="h-12 w-9 rounded object-cover" loading="lazy" />
+                        <img
+                          src={resolveImageSrc(item.coverUrl)}
+                          alt={item.title}
+                          className="h-12 w-9 rounded object-cover"
+                          loading="lazy"
+                        />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                             {item.title}
                           </p>
-                          <span className={cn("mt-0.5 inline-block rounded border px-1.5 py-0.2 text-[10px] font-medium", getTypeBadgeClasses(item.type))}>
-                            {item.type}
-                          </span>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "inline-block rounded border px-1.5 py-0.2 text-[10px] font-medium",
+                                getTypeBadgeClasses(item.type)
+                              )}
+                            >
+                              {item.type}
+                            </span>
+                            {item.language && (
+                              <span className="rounded bg-slate-100 px-1 py-0.2 text-[9px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                {item.language}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </Link>
                     </li>
@@ -230,26 +337,34 @@ export function Navbar() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Cari judul..."
+              placeholder="Cari judul, alt title..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-sm text-slate-900 outline-none dark:border-surface-border dark:bg-surface-card dark:text-white"
             />
           </div>
           {query.trim().length > 0 && (
             <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-surface-border">
-              {results.map((item) => (
-                <Link
-                  key={item.id}
-                  href={`/series/${item.slug}`}
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    setQuery("");
-                  }}
-                  className="flex items-center justify-between px-3 py-2 text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="truncate">{item.title}</span>
-                  <span className="text-xs text-slate-400">{item.type}</span>
-                </Link>
-              ))}
+              {searching ? (
+                <p className="p-3 text-center text-xs text-slate-400">Mencari...</p>
+              ) : searchError ? (
+                <p className="p-3 text-center text-xs text-rose-500">{searchError}</p>
+              ) : results.length === 0 ? (
+                <p className="p-3 text-center text-xs text-slate-400">Tidak ada hasil.</p>
+              ) : (
+                results.map((item) => (
+                  <Link
+                    key={item.id}
+                    href={`/series/${item.slug}`}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setQuery("");
+                    }}
+                    className="flex items-center justify-between px-3 py-2 text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <span className="truncate">{item.title}</span>
+                    <span className="text-xs text-slate-400">{item.type}</span>
+                  </Link>
+                ))
+              )}
             </div>
           )}
           <nav className="flex flex-col gap-1">

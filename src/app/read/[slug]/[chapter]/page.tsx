@@ -65,6 +65,8 @@ export default function ReaderPage() {
   const [quality, setQuality] = useState<QualityMode>("data-saver");
   const [layout, setLayout] = useState<ReaderLayout>("longstrip");
   const [pageIndex, setPageIndex] = useState(0);
+  const [novelFontSize, setNovelFontSize] = useState<number>(17);
+  const [novelLineHeight, setNovelLineHeight] = useState<number>(1.9);
 
   const [dataPages, setDataPages] = useState<string[]>([]);
   const [saverPages, setSaverPages] = useState<string[]>([]);
@@ -78,10 +80,34 @@ export default function ReaderPage() {
     try {
       const saved = localStorage.getItem(QUALITY_KEY);
       if (saved === "data" || saved === "data-saver") setQuality(saved);
+      const savedSize = Number(localStorage.getItem("metoyatl_novel_font_size"));
+      if (savedSize >= 14 && savedSize <= 26) setNovelFontSize(savedSize);
+      const savedLh = Number(localStorage.getItem("metoyatl_novel_line_height"));
+      if (savedLh >= 1.4 && savedLh <= 2.4) setNovelLineHeight(savedLh);
     } catch {
       // ignore
     }
   }, []);
+
+  const updateNovelFontSize = (size: number) => {
+    const clamped = Math.min(26, Math.max(14, size));
+    setNovelFontSize(clamped);
+    try {
+      localStorage.setItem("metoyatl_novel_font_size", String(clamped));
+    } catch {
+      // ignore
+    }
+  };
+
+  const updateNovelLineHeight = (lh: number) => {
+    const rounded = Math.round(Math.min(2.4, Math.max(1.4, lh)) * 10) / 10;
+    setNovelLineHeight(rounded);
+    try {
+      localStorage.setItem("metoyatl_novel_line_height", String(rounded));
+    } catch {
+      // ignore
+    }
+  };
 
   const changeQuality = (mode: QualityMode) => {
     setQuality(mode);
@@ -446,7 +472,50 @@ export default function ReaderPage() {
       {/* Konten Baca */}
       {isNovel ? (
         <article className="mx-auto max-w-2xl px-5 pb-10 pt-2 sm:px-8">
-          <div className="novel-prose text-slate-800 dark:text-slate-200">
+          {/* Kontrol Tipografi Novel: Ukuran Font & Jarak Baris */}
+          <div className="mb-6 flex flex-wrap items-center justify-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-surface-border dark:bg-surface-card">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-500 dark:text-slate-400">Ukuran Font:</span>
+              <button
+                type="button"
+                onClick={() => updateNovelFontSize(novelFontSize - 1)}
+                className="rounded border border-slate-200 px-2 py-0.5 font-bold hover:bg-slate-100 dark:border-surface-border dark:hover:bg-slate-800"
+              >
+                A-
+              </button>
+              <span className="w-8 text-center font-semibold">{novelFontSize}px</span>
+              <button
+                type="button"
+                onClick={() => updateNovelFontSize(novelFontSize + 1)}
+                className="rounded border border-slate-200 px-2 py-0.5 font-bold hover:bg-slate-100 dark:border-surface-border dark:hover:bg-slate-800"
+              >
+                A+
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-500 dark:text-slate-400">Jarak Baris:</span>
+              <button
+                type="button"
+                onClick={() => updateNovelLineHeight(novelLineHeight - 0.1)}
+                className="rounded border border-slate-200 px-2 py-0.5 font-bold hover:bg-slate-100 dark:border-surface-border dark:hover:bg-slate-800"
+              >
+                -
+              </button>
+              <span className="w-8 text-center font-semibold">{novelLineHeight.toFixed(1)}</span>
+              <button
+                type="button"
+                onClick={() => updateNovelLineHeight(novelLineHeight + 0.1)}
+                className="rounded border border-slate-200 px-2 py-0.5 font-bold hover:bg-slate-100 dark:border-surface-border dark:hover:bg-slate-800"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="novel-prose text-slate-800 dark:text-slate-200"
+            style={{ fontSize: `${novelFontSize}px`, lineHeight: novelLineHeight }}
+          >
             {(currentChapter.content ?? []).map((para, idx) => {
               const isDialog = para.trim().startsWith('"') || para.trim().startsWith("“");
               return (
@@ -575,6 +644,8 @@ export default function ReaderPage() {
 
         <CommentsSection
           seriesSlug={series.slug}
+          source={currentChapter.source || "site"}
+          chapterId={currentChapter.id}
           chapterNumber={currentChapter.number}
           title={`Komentar Chapter ${currentChapter.number}`}
         />

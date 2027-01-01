@@ -3,11 +3,14 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   orderBy,
   query,
   setDoc,
-  where,
+  startAfter,
   addDoc,
+  type QueryDocumentSnapshot,
+  type DocumentData,
 } from "firebase/firestore";
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import { INITIAL_COMMENTS } from "@/lib/mock-data";
@@ -36,6 +39,29 @@ function safeWrite<T>(key: string, value: T) {
   }
 }
 
+/**
+ * Bangun threadKey unik per chapter/judul: `{source}_{seriesId}_{chapterId}`
+ */
+export function buildCommentThreadKey(
+  source: string | undefined,
+  seriesId: string,
+  chapterId?: string | number | null
+): string {
+  const clean = (v: string) =>
+    v
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "");
+  const src = clean(source || "site");
+  const sid = clean(seriesId || "series");
+  const cid = chapterId == null ? "info" : clean(String(chapterId));
+  return `${src}_${sid}_${cid}`;
+}
+
+// =========================
+// BOOKMARKS
+// =========================
 export async function fetchBookmarks(userId: string): Promise<BookmarkItem[]> {
   if (isFirebaseConfigured && db) {
     const snap = await getDocs(
@@ -68,6 +94,9 @@ export async function toggleBookmarkItem(
   return next;
 }
 
+// =========================
+// HISTORY
+// =========================
 export async function fetchHistory(userId: string): Promise<HistoryItem[]> {
   if (isFirebaseConfigured && db) {
     const snap = await getDocs(
@@ -99,7 +128,10 @@ export function formatFirestoreError(err: unknown): string {
       : "";
 
   if (code === "permission-denied") {
-    return "Akses Firestore ditolak (permission-denied). Pastikan isi file firestore.rules sudah di-copy dan di-Publish di Firebase Console → Firestore Database → Rules.";
+    return "Akses Firestore ditolak (permission-denied). Pastikan isi file firestore.rules terbaru sudah di-copy dan di-Publish di Firebase Console → Firestore Database → Rules.";
+  }
+  if (code === "resource-exhausted") {
+    return "Kuota baca/tulis Firestore harian sementara habis. Coba lagi nanti.";
   }
   if (code === "not-found") {
     return "Database Firestore belum dibuat. Buka Firebase Console → Build → Firestore Database → Create database.";
@@ -113,41 +145,100 @@ export function formatFirestoreError(err: unknown): string {
   return err instanceof Error ? err.message : "Terjadi kesalahan saat mengakses database.";
 }
 
-export async function fetchComments(
-  seriesSlug: string,
-  chapterNumber?: number | null
-): Promise<CommentItem[]> {
-  if (isFirebaseConfigured && db) {
-    // Tanpa orderBy di query Firestore agar tidak membutuhkan composite index manual
-    const snap = await getDocs(
-      query(collection(db, "comments"), where("seriesSlug", "==", seriesSlug))
-    );
-    const all = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<CommentItem, "id">) }))
-      .filter((c) =>
-        chapterNumber == null ? c.chapterNumber == null : c.chapterNumber === chapterNumber
-      )
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    return all;
-  }
-
-  const all = safeRead<CommentItem[]>(COMMENTS_KEY, INITIAL_COMMENTS);
-  return all
-    .filter(
-      (c) =>
-        c.seriesSlug === seriesSlug &&
-        (chapterNumber == null ? c.chapterNumber == null : c.chapterNumber === chapterNumber)
-    )
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+// =========================
+// COMMENTS (`comments/{threadKey}/items`) — sekali baca, tanpa onSnapshot
+// =========================
+export interface CommentsPageResult {
+  items: CommentItem[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
 }
 
-export async function postComment(comment: Omit<CommentItem, "id">): Promise<CommentItem> {
+export async function fetchCommentsPage(
+  threadKey: string,
+  pageSize = 20,
+  cursorDoc?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<CommentsPageResult> {
   if (isFirebaseConfigured && db) {
-    const docRef = await addDoc(collection(db, "comments"), comment);
-    return { id: docRef.id, ...comment };
+    let q = query(
+      collection(db, "comments", threadKey, "items"),
+      orderBy("createdAt", "desc"),
+      limit(pageSize + 1)
+    );
+    if (cursorDoc) {
+      q = query(
+        collection(db, "comments", threadKey, "items"),
+        orderBy("createdAt", "desc"),
+        startAfter(cursorDoc),
+        limit(pageSize + 1)
+      );
+    }
+
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const items = docs.map((d) => {
+      const data = d.data() as Omit<CommentItem, "id">;
+      return {
+        id: d.id,
+        ...data,
+        uid: data.uid || data.userId,
+        userId: data.userId || data.uid || "",
+      };
+    });
+
+    return {
+      items,
+      lastDoc: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
   }
+
   const all = safeRead<CommentItem[]>(COMMENTS_KEY, INITIAL_COMMENTS);
-  const created: CommentItem = { id: `cm-${Date.now()}`, ...comment };
+  const filtered = all
+    .filter((c) => c.threadKey === threadKey)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  return {
+    items: filtered.slice(0, pageSize),
+    lastDoc: null,
+    hasMore: false,
+  };
+}
+
+export async function postThreadComment(
+  threadKey: string,
+  comment: Omit<CommentItem, "id">
+): Promise<CommentItem> {
+  const payload = {
+    ...comment,
+    threadKey,
+    uid: comment.uid || comment.userId,
+    userId: comment.userId || comment.uid || "",
+  };
+
+  if (isFirebaseConfigured && db) {
+    const docRef = await addDoc(collection(db, "comments", threadKey, "items"), payload);
+    return { id: docRef.id, ...payload };
+  }
+
+  const all = safeRead<CommentItem[]>(COMMENTS_KEY, INITIAL_COMMENTS);
+  const created: CommentItem = { id: `cm-${Date.now()}`, ...payload };
   safeWrite(COMMENTS_KEY, [created, ...all]);
   return created;
+}
+
+export async function deleteThreadComment(
+  threadKey: string,
+  commentId: string
+): Promise<void> {
+  if (isFirebaseConfigured && db) {
+    await deleteDoc(doc(db, "comments", threadKey, "items", commentId));
+    return;
+  }
+  const all = safeRead<CommentItem[]>(COMMENTS_KEY, INITIAL_COMMENTS);
+  safeWrite(
+    COMMENTS_KEY,
+    all.filter((c) => c.id !== commentId)
+  );
 }

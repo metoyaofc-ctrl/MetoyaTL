@@ -24,6 +24,7 @@ export default function NovelsDirectoryPage() {
   }, []);
   const [query, setQuery] = useState("");
   const [genre, setGenre] = useState("ALL");
+  const [langFilter, setLangFilter] = useState<"ALL" | "INA" | "ENG">("ALL");
 
   const genres = useMemo(
     () => Array.from(new Set(allNovels.flatMap((n) => n.genres))).sort(),
@@ -34,10 +35,11 @@ export default function NovelsDirectoryPage() {
     const q = query.trim().toLowerCase();
     return allNovels.filter((n) => {
       if (genre !== "ALL" && !n.genres.includes(genre)) return false;
+      if (langFilter !== "ALL" && (n.language || "INA") !== langFilter) return false;
       if (q && !n.title.toLowerCase().includes(q) && !n.altTitles.some((a) => a.toLowerCase().includes(q))) return false;
       return true;
     });
-  }, [allNovels, query, genre]);
+  }, [allNovels, query, genre, langFilter]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
@@ -64,6 +66,15 @@ export default function NovelsDirectoryPage() {
               className="rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-card dark:text-white"
             />
           </div>
+          <select
+            value={langFilter}
+            onChange={(e) => setLangFilter(e.target.value as "ALL" | "INA" | "ENG")}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-card dark:text-white"
+          >
+            <option value="ALL">Semua Bahasa</option>
+            <option value="INA">Bahasa Indonesia (INA)</option>
+            <option value="ENG">English (ENG)</option>
+          </select>
           <select
             value={genre}
             onChange={(e) => setGenre(e.target.value)}

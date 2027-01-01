@@ -188,6 +188,15 @@ export async function upsertUpdates(items) {
       if (item.translatedLanguage) {
         chapterPayload.translatedLanguage = item.translatedLanguage;
       }
+      if (item.language) {
+        chapterPayload.language = item.language;
+      }
+      if (Array.isArray(item.content) && item.content.length > 0) {
+        chapterPayload.content = item.content;
+      }
+      if (typeof item.contentHtml === "string" && item.contentHtml.length > 0) {
+        chapterPayload.contentHtml = item.contentHtml;
+      }
       if (Array.isArray(item.images) && item.images.length > 0) {
         chapterPayload.images = item.images;
       }
@@ -283,6 +292,7 @@ export async function upsertUpdates(items) {
           normalizeTitle(sample.title),
         altTitles: mergedAltTitles,
         type: existingSeries?.type || sample.type || "Manga",
+        language: existingSeries?.language || sample.language || "INA",
         status: existingSeries?.status || sample.status || "Ongoing",
         author: existingSeries?.author || sample.author || "Unknown",
         artist: existingSeries?.artist || sample.artist || "",

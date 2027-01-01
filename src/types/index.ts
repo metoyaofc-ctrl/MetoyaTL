@@ -11,10 +11,12 @@ export interface ChapterSummary {
   releasedAt: string;
   images?: string[];
   content?: string[];
+  contentHtml?: string;
   source?: string;
   sourceName?: string;
   mangadexChapterId?: string;
   pagesFetchedAt?: string;
+  language?: "INA" | "ENG";
 }
 
 export interface Series {
@@ -24,6 +26,7 @@ export interface Series {
   normalizedTitle?: string;
   altTitles: string[];
   type: SeriesType;
+  language?: "INA" | "ENG";
   status: SeriesStatus;
   author: string;
   artist?: string;
@@ -59,8 +62,10 @@ export interface HistoryItem {
 
 export interface CommentItem {
   id: string;
+  threadKey?: string;
   seriesSlug: string;
   chapterNumber?: number | null;
+  uid?: string;
   userId: string;
   userName: string;
   userAvatar?: string;
