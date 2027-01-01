@@ -1,29 +1,64 @@
 import "dotenv/config";
 import cron from "node-cron";
 import { logger } from "./logger.js";
-import { formatHttpError } from "./utils.js";
+import { formatHttpError, getOptionalProxyConfig } from "./utils.js";
 import { initDatabase, upsertUpdates } from "./db.js";
 import { fetchMangaDexLatest } from "./sources/mangadex.js";
 import { fetchKomikuLatest } from "./sources/komiku.js";
 import { fetchVoratoonLatest } from "./sources/voratoon.js";
 
+const isGitHubActions = process.env.GITHUB_ACTIONS === "true";
+const hasProxy = Boolean(getOptionalProxyConfig());
+
+function isSourceEnabled(envFlagName) {
+  const raw = process.env[envFlagName]?.trim().toLowerCase();
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  // Di GitHub Actions, sumber yang rawan 403 Cloudflare dinonaktifkan secara default
+  // kecuali env flag diaktifkan eksplisit atau proxy sudah diisi.
+  if (isGitHubActions) return hasProxy;
+  return true;
+}
+
 const SOURCES = [
-  { name: "MangaDex API", runner: () => fetchMangaDexLatest(Number(process.env.MANGADEX_MAX_SERIES || 3)) },
-  { name: "Komiku", runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 3)) },
-  { name: "Voratoon", runner: () => fetchVoratoonLatest(Number(process.env.VORATOON_MAX_SERIES || 3)) },
+  {
+    name: "MangaDex API",
+    enabled: true,
+    runner: () => fetchMangaDexLatest(),
+  },
+  {
+    name: "Komiku",
+    enabled: isSourceEnabled("ENABLE_KOMIKU"),
+    reasonOff: "ENABLE_KOMIKU belum aktif & proxy belum diisi di GitHub Actions",
+    runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 3)),
+  },
+  {
+    name: "Voratoon",
+    enabled: isSourceEnabled("ENABLE_VORATOON"),
+    reasonOff: "ENABLE_VORATOON belum aktif & proxy belum diisi di GitHub Actions",
+    runner: () => fetchVoratoonLatest(Number(process.env.VORATOON_MAX_SERIES || 3)),
+  },
 ];
 
 async function runCycle() {
-  logger.info("core", "Memulai siklus pengecekan chapter terbaru...");
+  logger.info("core", "Memulai siklus sinkronisasi katalog & chapter...", {
+    githubActions: isGitHubActions,
+    proxyConfigured: hasProxy,
+  });
   const collected = [];
 
   for (const source of SOURCES) {
+    if (!source.enabled) {
+      logger.info(source.name, `Dilewati: ${source.reasonOff}.`);
+      continue;
+    }
+
     try {
       const data = await source.runner();
       if (data.length === 0) {
         logger.warn(source.name, "Selesai dengan 0 item (cek detail diagnostic di atas).");
       } else {
-        logger.info(source.name, `Berhasil mengambil ${data.length} item.`);
+        logger.info(source.name, `Berhasil mengindeks ${data.length} entri chapter.`);
       }
       collected.push(...data);
     } catch (err) {

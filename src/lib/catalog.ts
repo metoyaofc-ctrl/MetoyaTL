@@ -24,6 +24,8 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
       title: typeof obj.title === "string" ? obj.title : `Chapter ${obj.number ?? ""}`,
       releasedAt: typeof obj.releasedAt === "string" ? obj.releasedAt : new Date().toISOString(),
       sourceName: typeof obj.sourceName === "string" ? obj.sourceName : undefined,
+      mangadexChapterId:
+        typeof obj.mangadexChapterId === "string" ? obj.mangadexChapterId : undefined,
     };
   });
 
@@ -125,6 +127,14 @@ export async function fetchSeriesBySlug(slug: string): Promise<Series | null> {
                 : undefined,
               sourceName:
                 typeof c.sourceName === "string" ? c.sourceName : undefined,
+              mangadexChapterId:
+                typeof c.mangadexChapterId === "string"
+                  ? c.mangadexChapterId
+                  : undefined,
+              pagesFetchedAt:
+                typeof c.pagesFetchedAt === "string"
+                  ? c.pagesFetchedAt
+                  : undefined,
             };
           })
           .sort((a, b) => a.number - b.number);

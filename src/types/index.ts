@@ -12,6 +12,8 @@ export interface ChapterSummary {
   images?: string[];
   content?: string[];
   sourceName?: string;
+  mangadexChapterId?: string;
+  pagesFetchedAt?: string;
 }
 
 export interface Series {

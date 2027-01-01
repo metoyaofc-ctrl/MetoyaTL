@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
+import { ChevronLeft, ChevronRight, ArrowLeft, Loader2 } from "lucide-react";
 import { fetchSeriesBySlug } from "@/lib/catalog";
 import { getSeriesBySlug } from "@/lib/mock-data";
 import { useAuth } from "@/contexts/AuthContext";
@@ -22,6 +22,10 @@ export default function ReaderPage() {
   const { user } = useAuth();
   const [series, setSeries] = useState<Series | null>(() => getSeriesBySlug(slug) ?? null);
   const [loadingSeries, setLoadingSeries] = useState(() => !getSeriesBySlug(slug));
+
+  const [pages, setPages] = useState<string[]>([]);
+  const [loadingPages, setLoadingPages] = useState(false);
+  const [pagesError, setPagesError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -47,6 +51,7 @@ export default function ReaderPage() {
   const prevChapter = currentIdx > 0 ? sortedAsc[currentIdx - 1] : null;
   const nextChapter = currentIdx >= 0 && currentIdx < sortedAsc.length - 1 ? sortedAsc[currentIdx + 1] : null;
 
+  // Simpan riwayat bacaan
   useEffect(() => {
     if (!user || !series || !currentChapter) return;
     recordHistoryItem(user.uid, {
@@ -62,6 +67,73 @@ export default function ReaderPage() {
       console.error("Gagal menyimpan history bacaan:", err);
     });
   }, [user, series, currentChapter]);
+
+  // Ambil daftar halaman komik: langsung dari statis bila non-MangaDex,
+  // atau on-demand via /api/chapter/[id]/pages untuk chapter MangaDex / cache kedaluwarsa.
+  useEffect(() => {
+    if (!series || !currentChapter || series.type === "Novel") {
+      setPages([]);
+      setPagesError(null);
+      return;
+    }
+
+    const staticImages = currentChapter.images ?? [];
+    const mdId = currentChapter.mangadexChapterId;
+
+    // Jika bukan MangaDex dan sudah punya gambar statis di Firestore / mock data
+    if (!mdId && staticImages.length > 0) {
+      setPages(staticImages);
+      setPagesError(null);
+      setLoadingPages(false);
+      return;
+    }
+
+    // Jika MangaDex dan cache client masih segar (< 12 menit), pakai langsung
+    if (mdId && staticImages.length > 0 && currentChapter.pagesFetchedAt) {
+      const ageMs = Date.now() - Date.parse(currentChapter.pagesFetchedAt);
+      if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 12 * 60 * 1000) {
+        setPages(staticImages);
+        setPagesError(null);
+        setLoadingPages(false);
+        return;
+      }
+    }
+
+    // Panggil endpoint API on-demand
+    let active = true;
+    const targetId = mdId || currentChapter.id;
+    const qs = new URLSearchParams({
+      slug: series.slug,
+      chapter: String(currentChapter.number),
+    });
+
+    setLoadingPages(true);
+    setPagesError(null);
+    setPages([]);
+
+    fetch(`/api/chapter/${encodeURIComponent(targetId)}/pages?${qs.toString()}`)
+      .then(async (res) => {
+        const data = (await res.json()) as { images?: string[]; error?: string };
+        if (!res.ok || !Array.isArray(data.images) || data.images.length === 0) {
+          throw new Error(data.error || "Gagal memuat halaman chapter.");
+        }
+        if (active) setPages(data.images);
+      })
+      .catch((err) => {
+        if (active) {
+          setPagesError(
+            err instanceof Error ? err.message : "Gagal memuat halaman chapter."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingPages(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [series, currentChapter]);
 
   if (loadingSeries) {
     return (
@@ -119,18 +191,29 @@ export default function ReaderPage() {
         </article>
       ) : (
         <div className="mx-auto max-w-3xl px-0 pb-8 sm:px-4">
-          <div className="flex flex-col items-center overflow-hidden sm:rounded-xl">
-            {(currentChapter.images ?? []).map((imgSrc, idx) => (
-              <img
-                key={idx}
-                src={resolveImageSrc(imgSrc)}
-                alt={`${series.title} Chapter ${currentChapter.number} Halaman ${idx + 1}`}
-                loading="lazy"
-                decoding="async"
-                className="w-full max-w-3xl select-none object-contain"
-              />
-            ))}
-          </div>
+          {loadingPages ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-20 text-sm text-slate-400">
+              <Loader2 className="h-6 w-6 animate-spin text-brand-500" />
+              Memuat halaman chapter secara on-demand...
+            </div>
+          ) : pagesError ? (
+            <div className="mx-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center text-sm text-rose-600 dark:text-rose-300">
+              {pagesError}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center overflow-hidden sm:rounded-xl">
+              {pages.map((imgSrc, idx) => (
+                <img
+                  key={idx}
+                  src={resolveImageSrc(imgSrc)}
+                  alt={`${series.title} Chapter ${currentChapter.number} Halaman ${idx + 1}`}
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full max-w-3xl select-none object-contain"
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 

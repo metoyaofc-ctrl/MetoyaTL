@@ -28,11 +28,16 @@ jobs:
         env:
           SCRAPER_DRY_RUN: ${{ secrets.SCRAPER_DRY_RUN || 'true' }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-          MANGADEX_MAX_SERIES: ${{ secrets.MANGADEX_MAX_SERIES || '3' }}
-          MANGADEX_MAX_CHAPTERS: ${{ secrets.MANGADEX_MAX_CHAPTERS || '100' }}
+          MANGADEX_PAGE_LIMIT: ${{ secrets.MANGADEX_PAGE_LIMIT || '100' }}
+          ENABLE_KOMIKU: ${{ secrets.ENABLE_KOMIKU || '' }}
+          ENABLE_VORATOON: ${{ secrets.ENABLE_VORATOON || '' }}
           KOMIKU_API_URL: ${{ secrets.KOMIKU_API_URL || 'https://api.komiku.org' }}
           KOMIKU_BASE_URL: ${{ secrets.KOMIKU_BASE_URL || 'https://komiku.org' }}
           VORATOON_API_LINK: ${{ secrets.VORATOON_API_LINK || 'https://api.voratoon.com' }}
           VORATOON_LANDING_LINK: ${{ secrets.VORATOON_LANDING_LINK || 'https://voratoon.id' }}
           VORATOON_LINK: ${{ secrets.VORATOON_LINK }}
+          SCRAPER_PROXY_HOST: ${{ secrets.SCRAPER_PROXY_HOST }}
+          SCRAPER_PROXY_PORT: ${{ secrets.SCRAPER_PROXY_PORT }}
+          SCRAPER_PROXY_USER: ${{ secrets.SCRAPER_PROXY_USER }}
+          SCRAPER_PROXY_PASS: ${{ secrets.SCRAPER_PROXY_PASS }}
         run: npm run scrape

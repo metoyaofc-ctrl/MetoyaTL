@@ -6,6 +6,39 @@ export const BROWSER_UA =
 export const MANGADEX_UA =
   "MetoyaTL-Scraper/1.0 (+https://github.com/metoyaofc-ctrl/MetoyaTL)";
 
+/**
+ * Baca konfigurasi proxy opsional dari environment variables.
+ * Jika SCRAPER_PROXY_HOST atau SCRAPER_PROXY_PORT kosong, kembalikan `undefined`
+ * sehingga properti `proxy` tidak dipasang pada axios.
+ */
+export function getOptionalProxyConfig() {
+  const host = process.env.SCRAPER_PROXY_HOST?.trim();
+  const rawPort = process.env.SCRAPER_PROXY_PORT?.trim();
+  if (!host || !rawPort) return undefined;
+
+  const port = Number(rawPort);
+  if (!Number.isFinite(port) || port <= 0) return undefined;
+
+  const user = process.env.SCRAPER_PROXY_USER?.trim();
+  const pass = process.env.SCRAPER_PROXY_PASS?.trim();
+
+  const proxyConfig = { host, port, protocol: "http" };
+  if (user && pass) {
+    proxyConfig.auth = { username: user, password: pass };
+  }
+  return proxyConfig;
+}
+
+export function applyOptionalProxy(axiosConfig = {}) {
+  const proxyConfig = getOptionalProxyConfig();
+  if (proxyConfig) {
+    return { ...axiosConfig, proxy: proxyConfig };
+  }
+  const clone = { ...axiosConfig };
+  delete clone.proxy;
+  return clone;
+}
+
 export function createHttpClient({
   baseURL,
   referer,
@@ -20,12 +53,14 @@ export function createHttpClient({
   };
   if (referer) headers.Referer = referer;
 
-  return axios.create({
-    baseURL,
-    timeout,
-    headers,
-    maxRedirects: 5,
-  });
+  return axios.create(
+    applyOptionalProxy({
+      baseURL,
+      timeout,
+      headers,
+      maxRedirects: 5,
+    })
+  );
 }
 
 export function slugify(text = "") {
@@ -78,7 +113,33 @@ export function detectCloudflareBlock(html = "", title = "") {
   );
 }
 
-export async function withRetry(fn, retries = 2, delayMs = 1500) {
+/**
+ * Parse header `Retry-After` (detik numerik atau HTTP-date).
+ * Fallback 60 detik jika header tidak tersedia atau tidak valid.
+ */
+export function parseRetryAfterMs(headerValue, fallbackMs = 60000) {
+  if (!headerValue) return fallbackMs;
+  const asNum = Number(headerValue);
+  if (Number.isFinite(asNum) && asNum > 0) {
+    return Math.ceil(asNum * 1000);
+  }
+  const asDate = Date.parse(String(headerValue));
+  if (!Number.isNaN(asDate)) {
+    const diff = asDate - Date.now();
+    return diff > 0 ? diff : fallbackMs;
+  }
+  return fallbackMs;
+}
+
+export function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Retry otomatis untuk error sementara (network, 5xx) dan HTTP 429
+ * dengan menghormati header `Retry-After` (fallback tunggu 60 detik).
+ */
+export async function withRetry(fn, retries = 3, delayMs = 1500, onRetry = null) {
   let lastError;
   for (let i = 0; i <= retries; i++) {
     try {
@@ -86,12 +147,21 @@ export async function withRetry(fn, retries = 2, delayMs = 1500) {
     } catch (err) {
       lastError = err;
       const status = err.response?.status;
-      // Jangan retry pada client error permanen (kecuali 429 rate-limit)
       if (status && status >= 400 && status < 500 && status !== 429) {
         throw err;
       }
       if (i < retries) {
-        await new Promise((r) => setTimeout(r, delayMs * (i + 1)));
+        let waitMs = delayMs * (i + 1);
+        if (status === 429) {
+          const retryAfter =
+            err.response?.headers?.["retry-after"] ||
+            err.response?.headers?.["Retry-After"];
+          waitMs = parseRetryAfterMs(retryAfter, 60000);
+        }
+        if (typeof onRetry === "function") {
+          onRetry(err, waitMs, i + 1);
+        }
+        await sleep(waitMs);
       }
     }
   }

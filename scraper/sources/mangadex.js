@@ -3,19 +3,16 @@ import {
   createHttpClient,
   formatHttpError,
   parseChapterNumber,
+  sleep,
   slugify,
   withRetry,
 } from "../utils.js";
 import { logger } from "../logger.js";
+import { getSyncCursor, saveSyncCursor } from "../db.js";
 
 const BASE_URL = process.env.MANGADEX_API_BASE || "https://api.mangadex.org";
-const MAX_SERIES_PER_RUN = Number(process.env.MANGADEX_MAX_SERIES || 3);
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.MANGADEX_MAX_CHAPTERS || 100);
-const SLEEP_MS = 180;
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
+const MANGA_PAGE_LIMIT = Number(process.env.MANGADEX_PAGE_LIMIT || 100);
+const SLEEP_MS = 250;
 
 function inferSeriesType(originalLanguage) {
   if (originalLanguage === "ko") return "Manhwa";
@@ -33,78 +30,61 @@ function pickLocalizedText(obj = {}) {
   return obj.id || obj.en || obj.ja || Object.values(obj)[0] || "";
 }
 
-async function fetchMangaMetadata(client, mangaId, cache) {
-  if (cache.has(mangaId)) return cache.get(mangaId);
+function extractMangaMetadata(data) {
+  const mangaId = data.id;
+  const attrs = data.attributes || {};
+  const rels = data.relationships || [];
 
-  try {
-    const sp = new URLSearchParams();
-    sp.append("includes[]", "cover_art");
-    sp.append("includes[]", "author");
-    sp.append("includes[]", "artist");
+  const coverRel = rels.find((r) => r.type === "cover_art");
+  const coverFile = coverRel?.attributes?.fileName;
+  const coverUrl = coverFile
+    ? `https://uploads.mangadex.org/covers/${mangaId}/${coverFile}.512.jpg`
+    : "";
 
-    const res = await withRetry(() => client.get(`/manga/${mangaId}?${sp.toString()}`));
-    const data = res.data?.data;
-    if (!data) return null;
+  const authorRel = rels.find((r) => r.type === "author");
+  const artistRel = rels.find((r) => r.type === "artist");
 
-    const attrs = data.attributes || {};
-    const rels = data.relationships || [];
+  const title = pickLocalizedText(attrs.title) || "Tanpa Judul";
+  const altTitles = (attrs.altTitles || [])
+    .map((entry) => Object.values(entry || {})[0])
+    .filter((t) => typeof t === "string" && t !== title)
+    .slice(0, 4);
 
-    const coverRel = rels.find((r) => r.type === "cover_art");
-    const coverFile = coverRel?.attributes?.fileName;
-    const coverUrl = coverFile
-      ? `https://uploads.mangadex.org/covers/${mangaId}/${coverFile}.512.jpg`
-      : "";
+  const genres = (attrs.tags || [])
+    .map((tag) => pickLocalizedText(tag?.attributes?.name))
+    .filter(Boolean)
+    .slice(0, 6);
 
-    const authorRel = rels.find((r) => r.type === "author");
-    const artistRel = rels.find((r) => r.type === "artist");
+  const synopsis =
+    pickLocalizedText(attrs.description) ||
+    "Sinopsis belum tersedia dari sumber.";
 
-    const title = pickLocalizedText(attrs.title) || "Tanpa Judul";
-    const altTitles = (attrs.altTitles || [])
-      .map((entry) => Object.values(entry || {})[0])
-      .filter((t) => typeof t === "string" && t !== title)
-      .slice(0, 4);
-
-    const genres = (attrs.tags || [])
-      .map((tag) => pickLocalizedText(tag?.attributes?.name))
-      .filter(Boolean)
-      .slice(0, 6);
-
-    const synopsis =
-      pickLocalizedText(attrs.description) ||
-      "Sinopsis belum tersedia dari sumber.";
-
-    const meta = {
-      title,
-      altTitles,
-      type: inferSeriesType(attrs.originalLanguage),
-      status: mapStatus(attrs.status),
-      author: authorRel?.attributes?.name || "Unknown",
-      artist: artistRel?.attributes?.name || "",
-      genres,
-      synopsis,
-      coverUrl,
-    };
-
-    cache.set(mangaId, meta);
-    return meta;
-  } catch (err) {
-    logger.warn("MangaDex API", `Gagal ambil metadata manga ${mangaId}: ${formatHttpError(err)}`);
-    cache.set(mangaId, null);
-    return null;
-  }
+  return {
+    mangadexId: mangaId,
+    title,
+    altTitles,
+    type: inferSeriesType(attrs.originalLanguage),
+    status: mapStatus(attrs.status),
+    author: authorRel?.attributes?.name || "Unknown",
+    artist: artistRel?.attributes?.name || "",
+    genres,
+    synopsis,
+    coverUrl,
+  };
 }
 
 /**
- * Mengambil seluruh daftar chapter Bahasa Indonesia (`translatedLanguage[]=id`)
- * dari Chapter 1 (paling awal) hingga terbaru melalui endpoint `/manga/{id}/feed`.
+ * Mengambil seluruh daftar chapter Bahasa Indonesia dari `/manga/{id}/feed`
+ * TANPA memanggil `/at-home/server/{id}` sehingga tidak memicu HTTP 429.
+ * URL gambar akan diambil secara on-demand oleh endpoint Next.js saat reader dibuka.
  */
-async function fetchFullIndonesianFeed(client, mangaId, maxChapters) {
+async function fetchAllIndonesianChapters(client, mangaId) {
   const chapters = [];
   const seenNumbers = new Set();
   const pageSize = 100;
   let offset = 0;
 
-  while (chapters.length < maxChapters) {
+  while (true) {
     const sp = new URLSearchParams();
     sp.set("limit", String(pageSize));
     sp.set("offset", String(offset));
@@ -113,22 +93,37 @@ async function fetchFullIndonesianFeed(client, mangaId, maxChapters) {
     sp.set("includeFuturePublishAt", "0");
     sp.append("translatedLanguage[]", "id");
 
-    const res = await withRetry(() => client.get(`/manga/${mangaId}/feed?${sp.toString()}`));
+    const res = await withRetry(
+      () => client.get(`/manga/${mangaId}/feed?${sp.toString()}`),
+      3,
+      2000,
+      (err, waitMs, attempt) => {
+        logger.warn(
+          "MangaDex API",
+          `Retry #${attempt} feed manga ${mangaId} setelah ${Math.round(waitMs / 1000)}s: ${formatHttpError(err)}`
+        );
+      }
+    );
+
     const batch = res.data?.data ?? [];
     if (!Array.isArray(batch) || batch.length === 0) break;
 
     for (const ch of batch) {
-      if (chapters.length >= maxChapters) break;
       const attrs = ch.attributes || {};
       if (attrs.externalUrl || attrs.pages === 0) continue;
 
       const chapterNumber = parseChapterNumber(attrs.chapter);
       if (chapterNumber === null) continue;
-      // Jika ada beberapa grup scanlation di nomor chapter sama, ambil 1 saja
       if (seenNumbers.has(chapterNumber)) continue;
 
       seenNumbers.add(chapterNumber);
-      chapters.push({ ch, chapterNumber });
+      chapters.push({
+        mangadexChapterId: ch.id,
+        chapterNumber,
+        chapterTitle: attrs.title || `Chapter ${chapterNumber}`,
+        releasedAt: attrs.publishAt || new Date().toISOString(),
+        sourceUrl: `https://mangadex.org/chapter/${ch.id}`,
+      });
     }
 
     const total = Number(res.data?.total ?? 0);
@@ -141,98 +136,93 @@ async function fetchFullIndonesianFeed(client, mangaId, maxChapters) {
 }
 
 /**
- * MangaDex Scraper khusus Bahasa Indonesia (`id`):
- * 1. Cari komik yang baru saja mendapat update chapter Bahasa Indonesia.
- * 2. Ambil seluruh chapter Bahasa Indonesia dari paling awal (Chapter 1) s.d. terbaru.
- * 3. Ambil metadata lengkap (cover, sinopsis, genre, author, tipe Manga/Manhwa/Manhua).
+ * Bulk Catalog Indexer MangaDex Bahasa Indonesia:
+ * - Membaca kursor `offset` dari Firestore `meta/mangadex_sync`
+ * - Memanggil `GET /manga?availableTranslatedLanguage[]=id&limit=100&offset=...`
+ * - Mengindeks metadata + seluruh chapter ID dari `/feed` TANPA `/at-home/server/{id}`
+ * - Setelah seluruh offset selesai dipindai, reset `offset` kembali ke `0`
  */
-export async function fetchMangaDexLatest(limitSeries = MAX_SERIES_PER_RUN) {
+export async function fetchMangaDexLatest() {
   const client = createHttpClient({
     baseURL: BASE_URL,
     userAgent: MANGADEX_UA,
     accept: "application/json",
+    timeout: 20000,
   });
-  const mangaCache = new Map();
+
+  const cursor = await getSyncCursor("mangadex_sync");
+  const currentOffset = cursor.offset || 0;
+  const limit = Math.min(Math.max(MANGA_PAGE_LIMIT, 1), 100);
 
   const sp = new URLSearchParams();
-  sp.set("limit", "40");
-  sp.set("order[publishAt]", "desc");
-  sp.set("includeExternalUrl", "0");
-  sp.set("includeFuturePublishAt", "0");
-  sp.append("translatedLanguage[]", "id");
-  sp.append("includes[]", "manga");
+  sp.set("limit", String(limit));
+  sp.set("offset", String(currentOffset));
+  sp.set("order[latestUploadedChapter]", "desc");
+  sp.append("availableTranslatedLanguage[]", "id");
+  sp.append("includes[]", "cover_art");
+  sp.append("includes[]", "author");
+  sp.append("includes[]", "artist");
   sp.append("contentRating[]", "safe");
   sp.append("contentRating[]", "suggestive");
 
-  const latestRes = await withRetry(() => client.get(`/chapter?${sp.toString()}`));
-  const rawLatest = latestRes.data?.data ?? [];
+  logger.info(
+    "MangaDex API",
+    `Mengindeks katalog Bahasa Indonesia (offset=${currentOffset}, limit=${limit})...`
+  );
 
-  if (!Array.isArray(rawLatest) || rawLatest.length === 0) {
-    logger.warn("MangaDex API", "Tidak ada chapter Bahasa Indonesia yang ditemukan.", {
-      status: latestRes.status,
-      total: latestRes.data?.total,
-      errors: latestRes.data?.errors || null,
+  const listRes = await withRetry(
+    () => client.get(`/manga?${sp.toString()}`),
+    3,
+    2000,
+    (err, waitMs, attempt) => {
+      logger.warn(
+        "MangaDex API",
+        `Retry #${attempt} katalog manga setelah ${Math.round(waitMs / 1000)}s: ${formatHttpError(err)}`
+      );
+    }
+  );
+
+  const mangaList = listRes.data?.data ?? [];
+  const totalAvailable = Number(listRes.data?.total ?? 0);
+
+  if (!Array.isArray(mangaList) || mangaList.length === 0) {
+    logger.warn("MangaDex API", "Batch katalog kosong — reset offset ke 0.", {
+      status: listRes.status,
+      currentOffset,
+      totalAvailable,
+    });
+    await saveSyncCursor("mangadex_sync", {
+      offset: 0,
+      total: totalAvailable,
+      lastFullScanAt: new Date().toISOString(),
     });
     return [];
   }
 
-  // Kumpulkan mangaId unik yang baru update (maks `limitSeries` judul per siklus agar aman dari rate limit)
-  const targetMangaIds = [];
-  for (const ch of rawLatest) {
-    if (targetMangaIds.length >= limitSeries) break;
-    const mangaRel = (ch.relationships || []).find((r) => r.type === "manga");
-    if (!mangaRel || targetMangaIds.includes(mangaRel.id)) continue;
-    targetMangaIds.push(mangaRel.id);
-  }
-
   logger.info(
     "MangaDex API",
-    `HTTP ${latestRes.status} — ditemukan ${rawLatest.length} update ID terbaru; memproses ${targetMangaIds.length} judul lengkap dari Ch. 1.`
+    `HTTP ${listRes.status} — diterima ${mangaList.length} judul (total katalog ID: ${totalAvailable}).`
   );
 
   const results = [];
+  for (const rawManga of mangaList) {
+    const meta = extractMangaMetadata(rawManga);
+    let chapters = [];
+    try {
+      chapters = await fetchAllIndonesianChapters(client, meta.mangadexId);
+    } catch (err) {
+      logger.warn(
+        "MangaDex API",
+        `Lewati feed "${meta.title}" (${meta.mangadexId}): ${formatHttpError(err)}`
+      );
+      continue;
+    }
 
-  for (const mangaId of targetMangaIds) {
-    const meta = await fetchMangaMetadata(client, mangaId, mangaCache);
-    if (!meta) continue;
-
-    const fullChapters = await fetchFullIndonesianFeed(
-      client,
-      mangaId,
-      MAX_CHAPTERS_PER_SERIES
-    );
-
-    logger.info(
-      "MangaDex API",
-      `Judul "${meta.title}" (${meta.type}) — ditemukan ${fullChapters.length} chapter Bahasa Indonesia.`
-    );
-
-    for (const { ch, chapterNumber } of fullChapters) {
-      const attrs = ch.attributes || {};
-      let images = [];
-      try {
-        const atHomeRes = await withRetry(
-          () => client.get(`/at-home/server/${ch.id}`),
-          1,
-          1000
-        );
-        const host = atHomeRes.data?.baseUrl;
-        const hash = atHomeRes.data?.chapter?.hash;
-        const files =
-          atHomeRes.data?.chapter?.dataSaver || atHomeRes.data?.chapter?.data || [];
-        if (host && hash && files.length > 0) {
-          images = files.slice(0, 60).map((f) => `${host}/data-saver/${hash}/${f}`);
-        }
-        await sleep(SLEEP_MS);
-      } catch (err) {
-        logger.warn(
-          "MangaDex API",
-          `Lewati gambar "${meta.title}" Ch. ${chapterNumber}: ${formatHttpError(err)}`
-        );
-      }
-
+    for (const ch of chapters) {
       results.push({
         sourceName: "MangaDex API (ID)",
+        mangadexId: meta.mangadexId,
+        mangadexChapterId: ch.mangadexChapterId,
         slug: slugify(meta.title),
         title: meta.title,
         altTitles: meta.altTitles,
@@ -243,13 +233,29 @@ export async function fetchMangaDexLatest(limitSeries = MAX_SERIES_PER_RUN) {
         genres: meta.genres,
         synopsis: meta.synopsis,
         coverUrl: meta.coverUrl,
-        chapterNumber,
-        chapterTitle: attrs.title || `Chapter ${chapterNumber}`,
-        releasedAt: attrs.publishAt || new Date().toISOString(),
-        sourceUrl: `https://mangadex.org/chapter/${ch.id}`,
-        images,
+        chapterNumber: ch.chapterNumber,
+        chapterTitle: ch.chapterTitle,
+        releasedAt: ch.releasedAt,
+        sourceUrl: ch.sourceUrl,
       });
     }
+
+    await sleep(SLEEP_MS);
+  }
+
+  const nextOffset = currentOffset + mangaList.length;
+  const completedFullScan = nextOffset >= totalAvailable || mangaList.length < limit;
+  await saveSyncCursor("mangadex_sync", {
+    offset: completedFullScan ? 0 : nextOffset,
+    total: totalAvailable,
+    ...(completedFullScan ? { lastFullScanAt: new Date().toISOString() } : {}),
+  });
+
+  if (completedFullScan) {
+    logger.info(
+      "MangaDex API",
+      `Seluruh katalog selesai dipindai (${totalAvailable} judul). Offset di-reset ke 0.`
+    );
   }
 
   return results;
