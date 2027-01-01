@@ -75,8 +75,13 @@ def fetch_page(url, proxy_url=None):
         status = None
         print(f"[scrapling_worker] FetcherSession gagal: {exc}", file=sys.stderr)
 
-    # Tahap 2: Fallback ke StealthyFetcher bila 403 / Cloudflare challenge / gagal
-    if not html or is_cloudflare_challenge(status, html):
+    # Tahap 2: Fallback ke StealthyFetcher bila terkena blokir Cloudflare
+    # (lewati StealthyFetcher bila cloudflareDetected=False dan SCRAPER_PROXY_HOST kosong)
+    has_proxy_host = bool(os.environ.get("SCRAPER_PROXY_HOST", "").strip())
+    cf_detected = is_cloudflare_challenge(status, html)
+    should_use_stealth = cf_detected or (not html and has_proxy_host)
+
+    if should_use_stealth:
         used_stealth = True
         from scrapling.fetchers import StealthyFetcher
 

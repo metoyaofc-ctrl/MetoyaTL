@@ -55,12 +55,11 @@ jobs:
           ENABLE_SHINIGAMI: ${{ secrets.ENABLE_SHINIGAMI || 'true' }}
           ENABLE_KOMIKU: ${{ secrets.ENABLE_KOMIKU || 'true' }}
           ENABLE_VORATOON: ${{ secrets.ENABLE_VORATOON || 'true' }}
-          SHINIGAMI_BASE_URL: ${{ secrets.SHINIGAMI_BASE_URL || 'https://shinigami.ae' }}
-          KOMIKU_API_URL: ${{ secrets.KOMIKU_API_URL || 'https://api.komiku.org' }}
-          KOMIKU_BASE_URL: ${{ secrets.KOMIKU_BASE_URL || 'https://komiku.org' }}
+          SHINIGAMI_BASE_URL: ${{ secrets.SHINIGAMI_BASE_URL || 'https://s2.shinigami.mx' }}
+          KOMIKU_BASE_URL: ${{ secrets.KOMIKU_BASE_URL || 'https://komiku.to' }}
           VORATOON_API_LINK: ${{ secrets.VORATOON_API_LINK || 'https://api.voratoon.com' }}
-          VORATOON_LANDING_LINK: ${{ secrets.VORATOON_LANDING_LINK || 'https://voratoon.id' }}
-          VORATOON_LINK: ${{ secrets.VORATOON_LINK }}
+          VORATOON_LANDING_LINK: ${{ secrets.VORATOON_LANDING_LINK || 'https://voratoon.co' }}
+          VORATOON_LINK: ${{ secrets.VORATOON_LINK || 'https://voratoon.co' }}
           SCRAPER_PROXY_HOST: ${{ secrets.SCRAPER_PROXY_HOST }}
           SCRAPER_PROXY_PORT: ${{ secrets.SCRAPER_PROXY_PORT }}
           SCRAPER_PROXY_USER: ${{ secrets.SCRAPER_PROXY_USER }}

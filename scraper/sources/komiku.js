@@ -11,12 +11,15 @@ import {
 import { runScraplingWorker } from "../helper/scrapling-bridge.js";
 import { logger } from "../logger.js";
 
-const API_BASE = process.env.KOMIKU_API_URL || "https://api.komiku.org";
-const SITE_BASE = process.env.KOMIKU_BASE_URL || "https://komiku.org";
+/**
+ * Domain aktif terbaru Komiku: https://komiku.to (menggantikan komiku.org)
+ */
+const SITE_BASE = (process.env.KOMIKU_BASE_URL || "https://komiku.to").replace(/\/+$/, "");
 const MAX_CHAPTERS_PER_SERIES = Number(process.env.KOMIKU_MAX_CHAPTERS || 10);
 
 function makeClient() {
   return createHttpClient({
+    baseURL: SITE_BASE,
     referer: `${SITE_BASE}/`,
     timeout: 18000,
   });
@@ -27,8 +30,7 @@ function shouldFallbackToScrapling(err) {
   return status === 403 || status === 503;
 }
 
-async function fetchKomikuChapterImages(client, chapterSlug) {
-  const chapterUrl = `${SITE_BASE}/${chapterSlug}/`;
+async function fetchKomikuChapterImages(client, chapterUrl) {
   try {
     const res = await withRetry(() => client.get(chapterUrl), 1, 1000);
     const html = typeof res.data === "string" ? res.data : "";
@@ -39,14 +41,11 @@ async function fetchKomikuChapterImages(client, chapterSlug) {
     }
 
     const images = [];
-    $("#Baca_Komik img").each((_, el) => {
+    $("#Baca_Komik img, #readerarea img, .reading-content img").each((_, el) => {
       let src = $(el).attr("src") || $(el).attr("data-src") || $(el).attr("data-lazy-src");
       if (src && !src.includes("data:image")) {
-        src = src.trim().replace("img.komiku.id", "cdn.komiku.co.id");
-        if (!src.startsWith("http")) {
-          src = src.startsWith("//") ? `https:${src}` : `${SITE_BASE}${src}`;
-        }
-        images.push(src);
+        src = src.trim();
+        images.push(src.startsWith("http") ? src : new URL(src, SITE_BASE).toString());
       }
     });
     return images;
@@ -56,10 +55,10 @@ async function fetchKomikuChapterImages(client, chapterSlug) {
         const py = await runScraplingWorker({ source: "komiku", mode: "pages", url: chapterUrl });
         return py.images || [];
       } catch (pyErr) {
-        logger.warn("Komiku", `Scrapling pages gagal ${chapterSlug}: ${pyErr.message}`);
+        logger.warn("Komiku", `Scrapling pages gagal ${chapterUrl}: ${pyErr.message}`);
       }
     } else {
-      logger.warn("Komiku", `Gagal ambil gambar chapter ${chapterSlug}: ${formatHttpError(err)}`);
+      logger.warn("Komiku", `Gagal ambil gambar chapter ${chapterUrl}: ${formatHttpError(err)}`);
     }
     return [];
   }
@@ -76,23 +75,34 @@ async function fetchKomikuSeriesDetail(client, seriesUrl) {
     }
 
     const title = $("h1").first().text().trim();
-    const coverUrl = ($(".ims img").attr("src") || "").split("?")[0];
-    const synopsis = $(".sinopsis").text().trim();
+    const coverUrl = (
+      $(".ims img, .thumb img").first().attr("data-src") ||
+      $(".ims img, .thumb img").first().attr("src") ||
+      ""
+    ).split("?")[0];
+    const synopsis = $(".sinopsis, .entry-content[itemprop='description']").text().trim();
     const genres = [];
-    $(".genre a").each((_, el) => {
+    $(".genre a, .mgen a").each((_, el) => {
       const g = $(el).text().trim();
-      if (g) genres.push(g);
+      if (g && !genres.includes(g)) genres.push(g);
     });
 
     const chapters = [];
-    $("#Daftar_Chapter tr").each((_, el) => {
-      const chapterText = $(el).find(".judulseries").text().trim();
-      if (!chapterText || chapterText.includes("Nomor Chapter")) return;
-      const href = $(el).find("a").attr("href") || "";
-      const chapterSlug = href.split("/").filter(Boolean).pop();
+    const seen = new Set();
+    $("#Daftar_Chapter tr, #chapterlist li, .eplister li").each((_, el) => {
+      const textEl = $(el).find(".judulseries").first();
+      const linkEl = $(el).find("a").first();
+      const href = linkEl.attr("href") || "";
+      const chapterText = (textEl.text() || linkEl.text() || "").trim();
+      if (!href || !chapterText || chapterText.includes("Nomor Chapter")) return;
       const chapterNumber = parseChapterNumber(chapterText);
-      if (!chapterSlug || chapterNumber === null) return;
-      chapters.push({ chapterNumber, chapterTitle: chapterText, chapterSlug });
+      if (chapterNumber === null || seen.has(chapterNumber)) return;
+      seen.add(chapterNumber);
+      chapters.push({
+        chapterNumber,
+        chapterTitle: chapterText,
+        chapterUrl: href.startsWith("http") ? href : new URL(href, SITE_BASE).toString(),
+      });
     });
 
     chapters.sort((a, b) => a.chapterNumber - b.chapterNumber);
@@ -100,13 +110,7 @@ async function fetchKomikuSeriesDetail(client, seriesUrl) {
   } catch (err) {
     if (shouldFallbackToScrapling(err)) {
       const py = await runScraplingWorker({ source: "komiku", mode: "detail", url: seriesUrl });
-      const d = py.detail || {};
-      const chapters = (d.chapters || []).map((c) => ({
-        chapterNumber: c.chapterNumber,
-        chapterTitle: c.chapterTitle,
-        chapterSlug: String(c.chapterUrl || "").split("/").filter(Boolean).pop(),
-      }));
-      return { ...d, chapters, usedScrapling: true };
+      return { ...(py.detail || {}), usedScrapling: true };
     }
     throw err;
   }
@@ -114,36 +118,42 @@ async function fetchKomikuSeriesDetail(client, seriesUrl) {
 
 export async function fetchKomikuLatest(limitSeries = 3) {
   const client = makeClient();
-  const listUrl = `${API_BASE}/other/hot/`;
+  const listUrl = `${SITE_BASE}/`;
   let usedScrapling = false;
   let finalUrl = listUrl;
   let httpStatus = null;
   let seriesEntries = [];
 
   try {
-    const res = await withRetry(() => client.get(listUrl), 1, 1200);
+    const res = await withRetry(() => client.get("/"), 1, 1200);
     httpStatus = res.status;
     finalUrl = res.request?.res?.responseUrl || listUrl;
     const html = typeof res.data === "string" ? res.data : "";
     const $ = cheerio.load(html);
     const pageTitle = $("title").text().trim();
 
-    if (detectCloudflareBlock(html, pageTitle) || $(".bge").length === 0) {
-      throw Object.assign(new Error("Cloudflare atau 0 kartu .bge di Node.js"), {
+    const cards = $(".bge, .ls4, .ls2, .listupd .bsx, .bs, article");
+    if (detectCloudflareBlock(html, pageTitle) || cards.length === 0) {
+      throw Object.assign(new Error("Cloudflare atau 0 kartu komik di komiku.to"), {
         response: { status: 403 },
       });
     }
 
-    $(".bge").each((_, el) => {
+    cards.each((_, el) => {
       if (seriesEntries.length >= limitSeries) return false;
+      const node = $(el);
       const href =
-        $(el).find(".kan a").eq(0).attr("href") || $(el).find("a").first().attr("href") || "";
-      if (!href) return;
-      const parts = href.split("/").filter(Boolean);
-      const param = parts[parts.indexOf("manga") + 1] || parts[parts.length - 1];
-      if (!param) return;
-      const url = `${SITE_BASE}/manga/${param}/`;
-      if (!seriesEntries.some((s) => s.url === url)) seriesEntries.push({ url });
+        node.find(".kan a").eq(0).attr("href") || node.find("a").first().attr("href") || "";
+      if (!href || href.includes("/chapter")) return;
+      const fullUrl = href.startsWith("http") ? href : new URL(href, SITE_BASE).toString();
+      const coverUrl = (
+        node.find("img").first().attr("data-src") ||
+        node.find("img").first().attr("src") ||
+        ""
+      ).trim();
+      if (!seriesEntries.some((s) => s.url === fullUrl)) {
+        seriesEntries.push({ url: fullUrl, coverUrl });
+      }
     });
   } catch (err) {
     if (shouldFallbackToScrapling(err)) {
@@ -157,12 +167,12 @@ export async function fetchKomikuLatest(limitSeries = 3) {
     }
   }
 
-  logger.info("Komiku", "Diagnostik daftar komik.", {
+  logger.info("Komiku", "Diagnostik daftar komiku.to.", {
     httpStatus,
     finalUrl,
     usedScrapling,
     seriesFound: seriesEntries.length,
-    reason: seriesEntries.length === 0 ? "0 judul cocok dengan selector" : null,
+    reason: seriesEntries.length === 0 ? "0 judul cocok di HTML komiku.to" : null,
   });
 
   const results = [];
@@ -174,7 +184,7 @@ export async function fetchKomikuLatest(limitSeries = 3) {
       const picked = (detail.chapters || []).slice(0, MAX_CHAPTERS_PER_SERIES);
 
       for (const ch of picked) {
-        const images = await fetchKomikuChapterImages(client, ch.chapterSlug);
+        const images = await fetchKomikuChapterImages(client, ch.chapterUrl);
         results.push({
           source: "komiku",
           sourceName: "Komiku",
@@ -191,7 +201,7 @@ export async function fetchKomikuLatest(limitSeries = 3) {
           chapterNumber: ch.chapterNumber,
           chapterTitle: ch.chapterTitle,
           releasedAt: new Date().toISOString(),
-          sourceUrl: `${SITE_BASE}/${ch.chapterSlug}/`,
+          sourceUrl: ch.chapterUrl,
           images,
         });
       }

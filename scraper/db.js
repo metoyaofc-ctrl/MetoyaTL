@@ -260,12 +260,16 @@ export async function upsertUpdates(items) {
       .sort((a, b) => Number(b.number) - Number(a.number))
       .slice(0, 3);
 
+    const incomingCover = sample.cover || sample.coverUrl || "";
+    const existingCover = existingSeries?.cover || existingSeries?.coverUrl || "";
+    const shouldRefreshCover =
+      Boolean(sample.refreshCover) ||
+      incomingCover.includes("cvr.voratoon.me") ||
+      existingCover.includes("cvr.voratoon.me") ||
+      !existingCover;
+
     const bestCover =
-      existingSeries?.cover ||
-      existingSeries?.coverUrl ||
-      sample.cover ||
-      sample.coverUrl ||
-      "";
+      shouldRefreshCover && incomingCover ? incomingCover : existingCover || incomingCover;
 
     batch.set(
       seriesRef,

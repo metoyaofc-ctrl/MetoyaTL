@@ -3,7 +3,7 @@ import { logger } from "../logger.js";
 import { applyOptionalProxy, formatHttpError } from "../utils.js";
 
 /**
- * Voratoon Origin Helper (mengikuti pola Weebs_Scraper + dukungan proxy opsional)
+ * Voratoon Origin Helper (prioritas domain aktif terbaru: https://voratoon.co)
  *
  * Kredensial proxy hanya dibaca dari environment variable:
  * - SCRAPER_PROXY_HOST
@@ -14,9 +14,17 @@ import { applyOptionalProxy, formatHttpError } from "../utils.js";
  */
 export const VORATOON_API =
   process.env.VORATOON_API_LINK || "https://api.voratoon.com";
-const VORATOON_LANDING =
-  process.env.VORATOON_LANDING_LINK || "https://voratoon.id";
-const VORATOON_FALLBACK_LINK = "https://v6.voratoon.com";
+export const VORATOON_SITE_BASE = (
+  process.env.VORATOON_LINK ||
+  process.env.VORATOON_BASE_URL ||
+  process.env.VORATOON_LANDING_LINK ||
+  "https://voratoon.co"
+).replace(/\/+$/, "");
+
+const VORATOON_LANDING = (
+  process.env.VORATOON_LANDING_LINK || "https://voratoon.co"
+).replace(/\/+$/, "");
+const VORATOON_FALLBACK_LINK = "https://voratoon.co";
 const VORATOON_PINNED_LINK =
   process.env.VORATOON_LINK || process.env.VORATOON_BASE_URL || null;
 
@@ -35,7 +43,7 @@ function configFor(origin, extra = {}) {
       origin,
       referer: `${origin}/`,
       "user-agent": USER_AGENT,
-      accept: "application/json,text/plain,*/*",
+      accept: "application/json,text/html,text/plain,*/*",
     },
     ...extra,
   });
@@ -64,10 +72,10 @@ async function candidatesFromLandingPage() {
     );
     if (typeof data !== "string") return [];
     const matches = data.matchAll(
-      /https:\/\/(?:[a-z0-9-]+\.)*voratoon\.com(?::\d+)?/gi
+      /https:\/\/(?:[a-z0-9-]+\.)*voratoon\.(?:co|com)(?::\d+)?/gi
     );
     return [...new Set([...matches].map((m) => m[0].replace(/\/+$/, "")))].filter(
-      (c) => c !== VORATOON_API
+      (c) => c !== VORATOON_API && !c.includes("cvr.voratoon.")
     );
   } catch (err) {
     logger.warn(
@@ -105,7 +113,9 @@ async function candidatesFromRedirects(seedUrl) {
 }
 
 export async function resolveVoratoonOrigin(forceRefresh = false) {
-  if (VORATOON_PINNED_LINK && !forceRefresh) return VORATOON_PINNED_LINK;
+  if (VORATOON_PINNED_LINK && !forceRefresh) {
+    return VORATOON_PINNED_LINK.replace(/\/+$/, "");
+  }
 
   const now = Date.now();
   if (!forceRefresh && cachedOrigin && now - cachedAt < ORIGIN_TTL_MS) {
@@ -113,9 +123,9 @@ export async function resolveVoratoonOrigin(forceRefresh = false) {
   }
 
   const candidates = [
+    VORATOON_FALLBACK_LINK,
     ...(await candidatesFromLandingPage()),
     ...(await candidatesFromRedirects(VORATOON_FALLBACK_LINK)),
-    VORATOON_FALLBACK_LINK,
   ];
 
   for (const candidate of candidates) {
