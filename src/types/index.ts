@@ -35,6 +35,8 @@ export interface Series {
   synopsis: string;
   cover?: string;
   coverUrl: string;
+  source?: string;
+  sourceName?: string;
   updatedAt: string;
   chapters: ChapterSummary[];
 }

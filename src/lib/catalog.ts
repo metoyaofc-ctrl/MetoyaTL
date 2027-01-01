@@ -7,6 +7,7 @@ import {
   orderBy,
   query,
   startAfter,
+  where,
 } from "firebase/firestore";
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import { MOCK_SERIES, getSeriesBySlug, getSortedLatestUpdates } from "@/lib/mock-data";
@@ -25,10 +26,52 @@ export function normalizeSearchText(text = ""): string {
     .trim();
 }
 
+/**
+ * Normalisasi `type` secara case-insensitive agar dokumen lama/baru bertipe
+ * `Novel`, `novel`, `LN`, `WN`, `light novel`, `web novel` tidak jatuh ke `Manga`.
+ */
+export function normalizeSeriesType(rawType: unknown): SeriesType {
+  const val = String(rawType ?? "").trim().toLowerCase();
+  if (
+    val === "novel" ||
+    val === "ln" ||
+    val === "wn" ||
+    val.includes("novel") ||
+    val.includes("ln/wn")
+  ) {
+    return "Novel";
+  }
+  if (val === "manhwa") return "Manhwa";
+  if (val === "manhua") return "Manhua";
+  return "Manga";
+}
+
+export function isBloggerSource(source?: string, sourceName?: string): boolean {
+  const s = `${source || ""} ${sourceName || ""}`.toLowerCase();
+  return s.includes("blogger") || s.includes("metoya blog") || s.includes("metoya.blogspot.com");
+}
+
+export function formatSourceLabel(source?: string, sourceName?: string): string {
+  if (isBloggerSource(source, sourceName)) return "Metoya Blog";
+  if (sourceName && sourceName.trim()) {
+    if (sourceName.trim().toLowerCase() === "blogspot.com" || sourceName.trim().toLowerCase() === "blogger.com") {
+      return "Metoya Blog";
+    }
+    return sourceName.trim();
+  }
+  return source || "";
+}
+
+export function isNovelSeries(series: Pick<Series, "type" | "source" | "sourceName">): boolean {
+  return normalizeSeriesType(series.type) === "Novel";
+}
+
 function parseChapterArray(seriesId: string, rawList: unknown): ChapterSummary[] {
   if (!Array.isArray(rawList)) return [];
   return rawList.map((ch) => {
     const obj = (ch || {}) as Record<string, unknown>;
+    const rawSource = typeof obj.source === "string" ? obj.source : undefined;
+    const rawSourceName = typeof obj.sourceName === "string" ? obj.sourceName : undefined;
     return {
       id: typeof obj.id === "string" ? obj.id : `${seriesId}-ch-${obj.number}`,
       number: Number(obj.number ?? 0),
@@ -41,8 +84,8 @@ function parseChapterArray(seriesId: string, rawList: unknown): ChapterSummary[]
         ? obj.content.filter((p): p is string => typeof p === "string")
         : undefined,
       contentHtml: typeof obj.contentHtml === "string" ? obj.contentHtml : undefined,
-      source: typeof obj.source === "string" ? obj.source : undefined,
-      sourceName: typeof obj.sourceName === "string" ? obj.sourceName : undefined,
+      source: rawSource,
+      sourceName: formatSourceLabel(rawSource, rawSourceName) || undefined,
       language: obj.language === "ENG" ? "ENG" : obj.language === "INA" ? "INA" : undefined,
       mangadexChapterId:
         typeof obj.mangadexChapterId === "string" ? obj.mangadexChapterId : undefined,
@@ -53,20 +96,13 @@ function parseChapterArray(seriesId: string, rawList: unknown): ChapterSummary[]
 }
 
 /**
- * Normalisasi kompatibel untuk dokumen komik LAMA maupun BARU di Firestore:
- * - Tidak membuang dokumen lama yang belum punya `normalizedTitle`, `altTitles`, atau `latestChapters`.
- * - Mendukung kedua format chapter: array bundel `chapters` maupun `latestChapters`.
+ * Normalisasi kompatibel untuk dokumen komik/novel LAMA maupun BARU di Firestore.
  */
 export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>): Series {
   const title = typeof raw.title === "string" && raw.title.trim() ? raw.title : id;
-  const type = (
-    raw.type === "Manga" ||
-    raw.type === "Manhwa" ||
-    raw.type === "Manhua" ||
-    raw.type === "Novel"
-      ? raw.type
-      : "Manga"
-  ) as SeriesType;
+  const rawSource = typeof raw.source === "string" ? raw.source : undefined;
+  const rawSourceName = typeof raw.sourceName === "string" ? raw.sourceName : undefined;
+  const type = normalizeSeriesType(raw.type);
 
   const bundledChapters = parseChapterArray(id, raw.chapters);
   const latestChapters = parseChapterArray(id, raw.latestChapters);
@@ -80,7 +116,7 @@ export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>
       : generateCoverSvg(title, type, "#0f172a", "#312e81", "#818cf8", type);
 
   const language: "INA" | "ENG" =
-    raw.language === "ENG" ? "ENG" : "INA";
+    String(raw.language ?? "").trim().toUpperCase() === "ENG" ? "ENG" : "INA";
 
   return {
     id,
@@ -109,6 +145,8 @@ export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>
         : "Sinopsis belum tersedia.",
     cover: coverUrl,
     coverUrl,
+    source: rawSource || (isBloggerSource(rawSource, rawSourceName) ? "blogger" : undefined),
+    sourceName: formatSourceLabel(rawSource, rawSourceName) || undefined,
     updatedAt:
       typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
     chapters,
@@ -124,12 +162,13 @@ export interface CatalogPageResult {
 
 export async function fetchAllSeries(
   maxItems = DEFAULT_CATALOG_PAGE_SIZE,
-  options: { skipApiCache?: boolean; after?: string } = {}
+  options: { skipApiCache?: boolean; after?: string; type?: "all" | "comic" | "novel" } = {}
 ): Promise<CatalogPageResult> {
   if (typeof window !== "undefined" && !options.skipApiCache) {
     try {
       const qs = new URLSearchParams({ limit: String(maxItems) });
       if (options.after) qs.set("after", options.after);
+      if (options.type && options.type !== "all") qs.set("type", options.type);
       const res = await fetch(`/api/comics?${qs.toString()}`);
       if (res.ok) {
         const json = (await res.json()) as Partial<CatalogPageResult>;
@@ -148,8 +187,15 @@ export async function fetchAllSeries(
   }
 
   if (!isFirebaseConfigured || !db) {
+    const allMock = getSortedLatestUpdates();
+    const filteredMock =
+      options.type === "novel"
+        ? allMock.filter((s) => isNovelSeries(s))
+        : options.type === "comic"
+        ? allMock.filter((s) => !isNovelSeries(s))
+        : allMock;
     return {
-      items: getSortedLatestUpdates(),
+      items: filteredMock,
       source: "mock",
       nextCursor: null,
       hasMore: false,
@@ -176,13 +222,30 @@ export async function fetchAllSeries(
     }
 
     let snap = await getDocs(q);
-
-    // Fallback tanpa orderBy agar dokumen lama yang tidak memiliki `updatedAt` tetap terbaca
     if (snap.empty && !options.after) {
       snap = await getDocs(query(collection(db, "series"), limit(maxItems + 1)));
     }
 
-    if (snap.empty && !options.after) {
+    const extraDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+    // Pastikan dokumen Novel / Blogger tidak terpotong oleh urutan updatedAt MangaDex
+    if (!options.after && (options.type === "novel" || options.type === "all" || !options.type)) {
+      const [novelSnap, bloggerSnap] = await Promise.allSettled([
+        getDocs(query(collection(db, "series"), where("type", "in", ["Novel", "novel", "LN", "WN"]), limit(200))),
+        getDocs(query(collection(db, "series"), where("sourceName", "==", "Metoya Blog"), limit(200))),
+      ]);
+      if (novelSnap.status === "fulfilled") {
+        for (const d of novelSnap.value.docs) {
+          extraDocs.push({ id: d.id, data: d.data() as Record<string, unknown> });
+        }
+      }
+      if (bloggerSnap.status === "fulfilled") {
+        for (const d of bloggerSnap.value.docs) {
+          extraDocs.push({ id: d.id, data: d.data() as Record<string, unknown> });
+        }
+      }
+    }
+
+    if (snap.empty && extraDocs.length === 0 && !options.after) {
       return {
         items: getSortedLatestUpdates(),
         source: "mock",
@@ -195,15 +258,35 @@ export async function fetchAllSeries(
     const pageDocs = hasMore ? snap.docs.slice(0, maxItems) : snap.docs;
     const seen = new Set<string>();
     const items: Series[] = [];
+
     for (const d of pageDocs) {
       const normalized = normalizeSeriesDocument(d.id, d.data() as Record<string, unknown>);
       if (seen.has(normalized.slug)) continue;
       seen.add(normalized.slug);
       items.push(normalized);
     }
+
+    for (const extra of extraDocs) {
+      const normalized = normalizeSeriesDocument(extra.id, extra.data);
+      if (seen.has(normalized.slug)) continue;
+      seen.add(normalized.slug);
+      items.push(normalized);
+    }
+
+    const filtered =
+      options.type === "novel"
+        ? items.filter((s) => isNovelSeries(s))
+        : options.type === "comic"
+        ? items.filter((s) => !isNovelSeries(s))
+        : items;
+
+    filtered.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+
     const nextCursor = hasMore ? pageDocs[pageDocs.length - 1]?.id || null : null;
 
-    return { items, source: "firestore", nextCursor, hasMore };
+    return { items: filtered, source: "firestore", nextCursor, hasMore };
   } catch (err) {
     console.warn("Fallback ke MOCK_SERIES karena gagal membaca Firestore:", err);
     return {

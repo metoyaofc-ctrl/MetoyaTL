@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminFirestore } from "@/lib/firebase-admin";
-import { fetchAllSeries, normalizeSearchText, normalizeSeriesDocument } from "@/lib/catalog";
+import {
+  fetchAllSeries,
+  isNovelSeries,
+  normalizeSearchText,
+  normalizeSeriesDocument,
+} from "@/lib/catalog";
 import { getSortedLatestUpdates } from "@/lib/mock-data";
 import type { Series } from "@/types";
 
@@ -18,16 +23,39 @@ async function getSearchIndex(): Promise<{ items: Series[]; source: "firestore" 
 
   const adminDb = getAdminFirestore();
   if (adminDb) {
-    const snap = await adminDb.collection("series").limit(500).get();
-    if (!snap.empty) {
-      const seen = new Set<string>();
-      const items: Series[] = [];
-      for (const d of snap.docs) {
+    const [allRes, novelRes, bloggerNameRes, bloggerSrcRes] = await Promise.allSettled([
+      adminDb.collection("series").limit(500).get(),
+      adminDb
+        .collection("series")
+        .where("type", "in", ["Novel", "novel", "LN", "WN"])
+        .limit(200)
+        .get(),
+      adminDb
+        .collection("series")
+        .where("sourceName", "==", "Metoya Blog")
+        .limit(200)
+        .get(),
+      adminDb
+        .collection("series")
+        .where("source", "==", "blogger")
+        .limit(200)
+        .get(),
+    ]);
+
+    const seen = new Set<string>();
+    const items: Series[] = [];
+
+    for (const r of [allRes, novelRes, bloggerNameRes, bloggerSrcRes]) {
+      if (r.status !== "fulfilled") continue;
+      for (const d of r.value.docs) {
         const s = normalizeSeriesDocument(d.id, d.data() as Record<string, unknown>);
         if (seen.has(s.slug)) continue;
         seen.add(s.slug);
         items.push(s);
       }
+    }
+
+    if (items.length > 0) {
       cachedIndex = items;
       cachedAt = now;
       return { items, source: "firestore" };
@@ -47,7 +75,7 @@ async function getSearchIndex(): Promise<{ items: Series[]; source: "firestore" 
  * Endpoint pencarian server ter-cache (`revalidate = 300`):
  * - Case-insensitive + normalisasi (hapus tanda baca & spasi ganda)
  * - Pencocokan substring (`includes`) pada title, normalizedTitle, altTitles, slug, author, artist
- * - Filter opsional `type=comic|novel` dan `lang=INA|ENG`
+ * - Selalu menyertakan seri Novel & Metoya Blog (tidak terpotong limit MangaDex)
  */
 export async function GET(request: NextRequest) {
   const rawQuery = request.nextUrl.searchParams.get("q") || "";
@@ -63,10 +91,11 @@ export async function GET(request: NextRequest) {
     const { items, source } = await getSearchIndex();
 
     const filtered = items.filter((item) => {
-      if (typeFilter === "comic" && item.type === "Novel") return false;
-      if (typeFilter === "novel" && item.type !== "Novel") return false;
-      if (langFilter === "INA" && (item.language || "INA") !== "INA") return false;
-      if (langFilter === "ENG" && item.language !== "ENG") return false;
+      const isNovel = isNovelSeries(item);
+      if (typeFilter === "comic" && isNovel) return false;
+      if (typeFilter === "novel" && !isNovel) return false;
+      if (langFilter === "INA" && (item.language || "INA").toUpperCase() !== "INA") return false;
+      if (langFilter === "ENG" && (item.language || "").toUpperCase() !== "ENG") return false;
 
       if (!normQ) return true;
 
@@ -76,6 +105,7 @@ export async function GET(request: NextRequest) {
         item.slug,
         item.author || "",
         item.artist || "",
+        item.sourceName || "",
         ...(item.altTitles || []),
       ].map((field) => normalizeSearchText(field));
 

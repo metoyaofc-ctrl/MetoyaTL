@@ -14,7 +14,7 @@ import {
   Zap,
   Sparkles,
 } from "lucide-react";
-import { fetchSeriesBySlug } from "@/lib/catalog";
+import { fetchSeriesBySlug, isBloggerSource, isNovelSeries } from "@/lib/catalog";
 import { getSeriesBySlug } from "@/lib/mock-data";
 import { useAuth } from "@/contexts/AuthContext";
 import { recordHistoryItem } from "@/lib/store";
@@ -182,12 +182,35 @@ export default function ReaderPage() {
     restoredScrollRef.current = false;
   }, [slug, chapterNum, currentChapter?.id]);
 
-  // Fetch daftar gambar chapter (statis non-MangaDex atau on-demand MangaDex@Home)
+  // Sanitasi HTML aman di client untuk merender konten HTML Novel dari Metoya Blog
+  const sanitizeNovelHtml = (html: string): string => {
+    return html
+      .replace(/<\s*(script|style|iframe|object|embed|form|input|button)[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, "")
+      .replace(/<\s*(script|style|iframe|object|embed|input|button)[^>]*\/?\s*>/gi, "")
+      .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1="#"');
+  };
+
+  // Fetch daftar gambar chapter (lewati MangaDex API untuk Novel / Metoya Blog teks)
   useEffect(() => {
-    if (!series || !currentChapter || series.type === "Novel") {
+    if (!series || !currentChapter) {
       setDataPages([]);
       setSaverPages([]);
       setPagesError(null);
+      return;
+    }
+
+    const isTextChapter =
+      isNovelSeries(series) ||
+      (isBloggerSource(currentChapter.source, currentChapter.sourceName) &&
+        Boolean(currentChapter.contentHtml || (currentChapter.content?.length ?? 0) > 0) &&
+        !(currentChapter.images?.length ?? 0));
+
+    if (isTextChapter) {
+      setDataPages([]);
+      setSaverPages([]);
+      setPagesError(null);
+      setLoadingPages(false);
       return;
     }
 
@@ -338,8 +361,12 @@ export default function ReaderPage() {
     );
   }
 
-  const isNovel = series.type === "Novel";
-  const isManga = series.type === "Manga";
+  const isNovel =
+    isNovelSeries(series) ||
+    (isBloggerSource(currentChapter.source, currentChapter.sourceName) &&
+      Boolean(currentChapter.contentHtml || (currentChapter.content?.length ?? 0) > 0) &&
+      !(currentChapter.images?.length ?? 0));
+  const isManga = series.type === "Manga" && !isNovel;
   const nextUrl = nextChapter ? `/read/${series.slug}/${nextChapter.number}` : null;
 
   const getPageSrc = (idx: number) => {
@@ -512,19 +539,29 @@ export default function ReaderPage() {
             </div>
           </div>
 
-          <div
-            className="novel-prose text-slate-800 dark:text-slate-200"
-            style={{ fontSize: `${novelFontSize}px`, lineHeight: novelLineHeight }}
-          >
-            {(currentChapter.content ?? []).map((para, idx) => {
-              const isDialog = para.trim().startsWith('"') || para.trim().startsWith("“");
-              return (
-                <p key={idx} className={isDialog ? "novel-dialog" : undefined}>
-                  {para}
-                </p>
-              );
-            })}
-          </div>
+          {currentChapter.contentHtml ? (
+            <div
+              className="novel-prose text-slate-800 dark:text-slate-200"
+              style={{ fontSize: `${novelFontSize}px`, lineHeight: novelLineHeight }}
+              dangerouslySetInnerHTML={{
+                __html: sanitizeNovelHtml(currentChapter.contentHtml),
+              }}
+            />
+          ) : (
+            <div
+              className="novel-prose text-slate-800 dark:text-slate-200"
+              style={{ fontSize: `${novelFontSize}px`, lineHeight: novelLineHeight }}
+            >
+              {(currentChapter.content ?? []).map((para, idx) => {
+                const isDialog = para.trim().startsWith('"') || para.trim().startsWith("“");
+                return (
+                  <p key={idx} className={isDialog ? "novel-dialog" : undefined}>
+                    {para}
+                  </p>
+                );
+              })}
+            </div>
+          )}
         </article>
       ) : (
         <div className="mx-auto max-w-3xl px-0 pb-8 sm:px-4">

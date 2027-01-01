@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Loader2 } from "lucide-react";
-import { DEFAULT_CATALOG_PAGE_SIZE, fetchAllSeries } from "@/lib/catalog";
+import { DEFAULT_CATALOG_PAGE_SIZE, fetchAllSeries, isNovelSeries } from "@/lib/catalog";
 import { SeriesCard } from "@/components/SeriesCard";
 import type { Series } from "@/types";
 
@@ -54,9 +54,10 @@ export function LatestUpdatesSection({ initialItems }: LatestUpdatesSectionProps
   };
 
   const visibleItems = items.filter((s) => {
-    if (typeTab === "comic" && s.type === "Novel") return false;
-    if (typeTab === "novel" && s.type !== "Novel") return false;
-    if (langFilter !== "ALL" && (s.language || "INA") !== langFilter) return false;
+    const novel = isNovelSeries(s);
+    if (typeTab === "comic" && novel) return false;
+    if (typeTab === "novel" && !novel) return false;
+    if (langFilter !== "ALL" && (s.language || "INA").toUpperCase() !== langFilter) return false;
     return true;
   });
 

@@ -303,6 +303,7 @@ export async function upsertUpdates(items) {
         cover: bestCover,
         coverUrl: bestCover,
         updatedAt: newestReleasedAt,
+        source: existingSeries?.source || sample.source || "unknown",
         sourceName: existingSeries?.sourceName || sample.sourceName,
         ...(sample.mangadexId ? { mangadexId: sample.mangadexId } : {}),
         latestChapters,
