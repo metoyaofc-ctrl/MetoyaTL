@@ -12,8 +12,7 @@ import { logger } from "../logger.js";
 import { getSyncCursor, saveSyncCursor } from "../db.js";
 
 const BASE_URL = process.env.MANGADEX_API_BASE || "https://api.mangadex.org";
-const MANGA_PAGE_LIMIT = Number(process.env.MANGADEX_PAGE_LIMIT || 100);
-const PAGES_PER_RUN = Number(process.env.MANGADEX_PAGES_PER_RUN || 5);
+const MANGA_PAGE_LIMIT = 100; // batas page size API resmi MangaDex per request
 const SLEEP_MS = 250;
 
 // Judul yang selalu disinkronkan di setiap siklus (tanpa menunggu giliran kursor offset)
@@ -207,8 +206,7 @@ export async function fetchMangaDexLatest() {
 
   const cursor = await getSyncCursor("mangadex_sync");
   let currentOffset = cursor.offset || 0;
-  const limit = Math.min(Math.max(MANGA_PAGE_LIMIT, 1), 100);
-  const pagesToProcess = Math.max(PAGES_PER_RUN, 1);
+  const limit = MANGA_PAGE_LIMIT;
 
   const results = [];
   let totalAvailable = cursor.total || 0;
@@ -286,7 +284,9 @@ export async function fetchMangaDexLatest() {
     }
   }
 
-  for (let pageIdx = 0; pageIdx < pagesToProcess; pageIdx++) {
+  let pageIdx = 0;
+  while (true) {
+    pageIdx++;
     const sp = new URLSearchParams();
     sp.set("limit", String(limit));
     sp.set("offset", String(currentOffset));
@@ -301,7 +301,7 @@ export async function fetchMangaDexLatest() {
     const requestUrl = `/manga?${sp.toString()}`;
     logger.info(
       "MangaDex API",
-      `Halaman ${pageIdx + 1}/${pagesToProcess} — mengindeks katalog populer ID (offset=${currentOffset}, limit=${limit})...`
+      `Halaman ${pageIdx} — mengindeks katalog populer ID (offset=${currentOffset}, limit=${limit}, tanpa batas siklus)...`
     );
 
     const listRes = await withRetry(

@@ -86,6 +86,96 @@ export function normalizeTitle(text = "") {
     .trim();
 }
 
+/**
+ * Cek apakah URL cover kosong / data-URI / placeholder.
+ */
+export function isPlaceholderCover(url = "") {
+  const s = String(url ?? "").trim().toLowerCase();
+  if (!s) return true;
+  return (
+    s.startsWith("data:") ||
+    s.includes("placeholder.com") ||
+    s.includes("via.placeholder") ||
+    s.includes("no-image")
+  );
+}
+
+/**
+ * Ekstrak informasi volume dari judul/teks postingan novel.
+ * Jika tidak ada keterangan volume, kembalikan grup default Volume 0 ("Tanpa Volume").
+ */
+export function extractVolumeInfo(text = "") {
+  const raw = String(text ?? "").trim();
+  if (!raw) return { volumeNumber: 0, volumeTitle: "Tanpa Volume" };
+
+  // Pattern: Volume 1, Vol. 2, Vol 10, V1, V2, V10
+  const mLong = raw.match(/\bvol(?:ume)?\.?\s*0*(\d+(?:\.\d+)?)\b/i);
+  if (mLong) {
+    const num = Number(mLong[1]);
+    if (Number.isFinite(num)) {
+      return { volumeNumber: num, volumeTitle: `Volume ${num}` };
+    }
+  }
+
+  const mShort = raw.match(/(?:^|[\s\-–—:(])v0*(\d+)(?=$|[\s\-–—:).,]|\s+(?:ch|chapter|bab|part|bagian))/i);
+  if (mShort) {
+    const num = Number(mShort[1]);
+    if (Number.isFinite(num)) {
+      return { volumeNumber: num, volumeTitle: `Volume ${num}` };
+    }
+  }
+
+  return { volumeNumber: 0, volumeTitle: "Tanpa Volume" };
+}
+
+/**
+ * Bersihkan judul dasar novel (tanpa suffix volume/chapter/bagian) agar semua volume & chapter
+ * dari judul yang sama tergabung dalam 1 dokumen induk di Firestore.
+ */
+export function stripNovelSuffixes(text = "") {
+  let clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+
+  const patterns = [
+    /\s*[\(\[]?\s*(?:vol(?:ume)?\.?\s*\d+(?:\.\d+)?)\s*(?:part|bagian|ch(?:apter)?\.?)?\s*\d*\s*[\)\]]?\s*$/i,
+    /\s*[\(\[]?\s*(?:chapter|ch\.?|bab|bagian|part|ep\.?)\s*\d+(?:\.\d+)?\s*[\)\]]?\s*$/i,
+    /\s*[\(\[]?\s*v\d+\s*[\)\]]?\s*$/i,
+    /\s*[\(\[]?\s*(?:prolog(?:ue)?|epilog(?:ue)?|side\s*story\s*\d*|extra\s*\d*)\s*[\)\]]?\s*$/i,
+    /[\s\-–—:|.,;!?]+$/,
+  ];
+
+  for (let pass = 0; pass < 4; pass++) {
+    const before = clean;
+    for (const re of patterns) {
+      clean = clean.replace(re, "").trim();
+    }
+    if (clean === before) break;
+  }
+
+  return clean || String(text ?? "").trim();
+}
+
+export function normalizeNovelBaseTitle(text = "") {
+  return normalizeTitle(stripNovelSuffixes(text));
+}
+
+/**
+ * Peringatkan secara aman jika user masih mengirim env var / flag limit lama.
+ */
+export function warnLegacyLimitArgs(logger, argv = process.argv) {
+  const legacyFlags = argv.filter((a) => /^--(?:limit|max[-_]?series|max[-_]?chapters)/i.test(a));
+  const legacyEnvs = Object.keys(process.env).filter((k) =>
+    /^(?:.*_MAX_SERIES|.*_MAX_CHAPTERS|MANGADEX_PAGES_PER_RUN)$/i.test(k)
+  );
+  if (legacyFlags.length > 0 || legacyEnvs.length > 0) {
+    logger?.warn?.(
+      "core",
+      "Batasan max series/chapter telah dihapus; flag/env limit lama diabaikan agar seluruh data terproses.",
+      { legacyFlags, legacyEnvs }
+    );
+  }
+}
+
 export function parseChapterNumber(raw = "") {
   const match = String(raw ?? "").match(/(\d+(?:\.\d+)?)/);
   return match ? Number(match[1]) : null;

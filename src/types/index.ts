@@ -17,6 +17,17 @@ export interface ChapterSummary {
   mangadexChapterId?: string;
   pagesFetchedAt?: string;
   language?: "INA" | "ENG";
+  volumeNumber?: number;
+  volumeTitle?: string;
+  order?: number;
+  slug?: string;
+}
+
+export interface VolumeGroup {
+  number: number;
+  title: string;
+  order: number;
+  chapters: ChapterSummary[];
 }
 
 export interface Series {
@@ -39,6 +50,7 @@ export interface Series {
   sourceName?: string;
   updatedAt: string;
   chapters: ChapterSummary[];
+  volumes?: VolumeGroup[];
 }
 
 export interface BookmarkItem {

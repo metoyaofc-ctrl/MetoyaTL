@@ -5,6 +5,7 @@ import {
   formatHttpError,
   normalizeTitle,
   parseChapterNumber,
+  sleep,
   slugify,
   withRetry,
 } from "../utils.js";
@@ -19,8 +20,7 @@ import { logger } from "../logger.js";
  * - Fallback otomatis ke Scrapling (`--source themanga`) bila terkena 403/Cloudflare
  */
 const BASE_URL = (process.env.THEMANGA_BASE_URL || "https://themanga.site").replace(/\/+$/, "");
-const MAX_SERIES_PER_RUN = Number(process.env.THEMANGA_MAX_SERIES || 25);
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.THEMANGA_MAX_CHAPTERS || 15);
+const REQUEST_DELAY_MS = Number(process.env.THEMANGA_DELAY_MS || 200);
 
 /**
  * Bersihkan judul TheManga agar deduplikasi lintas sumber akurat:
@@ -174,7 +174,7 @@ async function fetchTheMangaDetail(client, seriesUrl, fallbackEntry = {}) {
   }
 }
 
-export async function fetchTheMangaLatest(limitSeries = MAX_SERIES_PER_RUN) {
+export async function fetchTheMangaLatest() {
   const client = makeClient();
   const listUrl = `${BASE_URL}/`;
   let usedScrapling = false;
@@ -198,7 +198,6 @@ export async function fetchTheMangaLatest(limitSeries = MAX_SERIES_PER_RUN) {
 
     const seen = new Set();
     $('a[href*="/manga/"]').each((_, el) => {
-      if (seriesEntries.length >= limitSeries) return false;
       const href = $(el).attr("href") || "";
       if (!href || href.includes("/chapter/")) return;
       const fullUrl = href.startsWith("http") ? href : new URL(href, BASE_URL).toString();
@@ -226,7 +225,7 @@ export async function fetchTheMangaLatest(limitSeries = MAX_SERIES_PER_RUN) {
       const py = await runScraplingWorker({ source: "themanga", mode: "list", url: listUrl });
       httpStatus = py.status;
       finalUrl = py.finalUrl || listUrl;
-      seriesEntries = (py.items || []).slice(0, limitSeries);
+      seriesEntries = py.items || [];
     } else {
       throw err;
     }
@@ -241,14 +240,19 @@ export async function fetchTheMangaLatest(limitSeries = MAX_SERIES_PER_RUN) {
   });
 
   const results = [];
-  for (const entry of seriesEntries) {
+  for (let sIdx = 0; sIdx < seriesEntries.length; sIdx++) {
+    const entry = seriesEntries[sIdx];
     try {
       const detail = await fetchTheMangaDetail(client, entry.url, entry);
       if (detail.usedScrapling) usedScrapling = true;
       if (!detail.title) continue;
 
-      const picked = (detail.chapters || []).slice(-MAX_CHAPTERS_PER_SERIES);
-      for (const ch of picked) {
+      const allChapters = detail.chapters || [];
+      logger.info(
+        "TheManga",
+        `[${sIdx + 1}/${seriesEntries.length}] "${detail.title}" — ${allChapters.length} chapter.`
+      );
+      for (const ch of allChapters) {
         const images = await fetchTheMangaChapterImages(client, ch.chapterUrl);
         results.push({
           source: "themanga",
@@ -270,6 +274,7 @@ export async function fetchTheMangaLatest(limitSeries = MAX_SERIES_PER_RUN) {
           sourceUrl: ch.chapterUrl,
           images,
         });
+        if (REQUEST_DELAY_MS > 0) await sleep(REQUEST_DELAY_MS);
       }
     } catch (err) {
       logger.warn("TheManga", `Lewati seri ${entry.url}: ${formatHttpError(err)}`);

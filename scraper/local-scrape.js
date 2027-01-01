@@ -1,7 +1,7 @@
 import "dotenv/config";
 import fs from "node:fs";
 import { logger } from "./logger.js";
-import { formatHttpError, getOptionalProxyConfig } from "./utils.js";
+import { formatHttpError, getOptionalProxyConfig, warnLegacyLimitArgs } from "./utils.js";
 import { initDatabase, upsertUpdates } from "./db.js";
 import { fetchTheMangaLatest } from "./sources/themanga.js";
 import { fetchVoratoonLatest } from "./sources/voratoon.js";
@@ -43,29 +43,30 @@ if (isDryRun) {
 const SOURCES = [
   {
     name: "TheManga",
-    runner: () => fetchTheMangaLatest(Number(process.env.THEMANGA_MAX_SERIES || 25)),
+    runner: () => fetchTheMangaLatest(),
   },
   {
     name: "Voratoon",
-    runner: () => fetchVoratoonLatest(Number(process.env.VORATOON_MAX_SERIES || 5)),
+    runner: () => fetchVoratoonLatest(),
   },
   {
     name: "Shinigami",
-    runner: () => fetchShinigamiLatest(Number(process.env.SHINIGAMI_MAX_SERIES || 5)),
+    runner: () => fetchShinigamiLatest(),
   },
   {
     name: "Komiku",
-    runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 25)),
+    runner: () => fetchKomikuLatest(),
   },
   {
     name: "Ikiru",
-    runner: () => fetchIkiruLatest(Number(process.env.IKIRU_MAX_SERIES || 25)),
+    runner: () => fetchIkiruLatest(),
   },
 ];
 
 async function main() {
   initDatabase();
-  logger.info("local-scrape", "Memulai scraping lokal 5 sumber (MangaDex & Blogger dilewati).", {
+  warnLegacyLimitArgs(logger);
+  logger.info("local-scrape", "Memulai scraping lokal 5 sumber tanpa batas jumlah (MangaDex & Blogger dilewati).", {
     dryRun: isDryRun,
     proxyConfigured: Boolean(getOptionalProxyConfig()),
     ikiruBaseUrl: process.env.IKIRU_BASE_URL,
@@ -91,10 +92,12 @@ async function main() {
     return true;
   });
 
+  const uniqueSeriesCount = new Set(uniqueItems.map((i) => i.slug)).size;
   const { saved, skipped } = await upsertUpdates(uniqueItems);
   logger.info("local-scrape", "Siklus lokal selesai.", {
     totalFetched: collected.length,
-    unique: uniqueItems.length,
+    uniqueSeries: uniqueSeriesCount,
+    uniqueChapters: uniqueItems.length,
     saved,
     skippedDuplicates: skipped,
     dryRun: isDryRun,

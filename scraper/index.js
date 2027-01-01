@@ -1,7 +1,7 @@
 import "dotenv/config";
 import cron from "node-cron";
 import { logger } from "./logger.js";
-import { formatHttpError, getOptionalProxyConfig } from "./utils.js";
+import { formatHttpError, getOptionalProxyConfig, warnLegacyLimitArgs } from "./utils.js";
 import { cleanupBloggerSeries, initDatabase, upsertUpdates } from "./db.js";
 import { fetchMangaDexLatest } from "./sources/mangadex.js";
 import { fetchBloggerMetoyaLatest } from "./sources/blogger-metoya.js";
@@ -39,13 +39,13 @@ const SOURCES = [
     name: "TheManga",
     enabled: isSourceEnabled("ENABLE_THEMANGA"),
     reasonOff: "ENABLE_THEMANGA diset false",
-    runner: () => fetchTheMangaLatest(Number(process.env.THEMANGA_MAX_SERIES || 5)),
+    runner: () => fetchTheMangaLatest(),
   },
   {
     name: "Komiku",
     enabled: isSourceEnabled("ENABLE_KOMIKU"),
     reasonOff: "ENABLE_KOMIKU diset false",
-    runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 3)),
+    runner: () => fetchKomikuLatest(),
   },
   {
     name: "Shinigami",
@@ -53,7 +53,7 @@ const SOURCES = [
     reasonOff: skipCfSourcesInGha
       ? "dilewati di GitHub Actions (tanpa proxy — hindari 403 IP datacenter)"
       : "ENABLE_SHINIGAMI diset false",
-    runner: () => fetchShinigamiLatest(Number(process.env.SHINIGAMI_MAX_SERIES || 3)),
+    runner: () => fetchShinigamiLatest(),
   },
   {
     name: "Voratoon",
@@ -61,7 +61,7 @@ const SOURCES = [
     reasonOff: skipCfSourcesInGha
       ? "dilewati di GitHub Actions (tanpa proxy — hindari Turnstile timeout)"
       : "ENABLE_VORATOON diset false",
-    runner: () => fetchVoratoonLatest(Number(process.env.VORATOON_MAX_SERIES || 3)),
+    runner: () => fetchVoratoonLatest(),
   },
   {
     name: "Ikiru",
@@ -69,12 +69,13 @@ const SOURCES = [
     reasonOff: skipCfSourcesInGha
       ? "dilewati di GitHub Actions (tanpa proxy)"
       : "ENABLE_IKIRU diset false",
-    runner: () => fetchIkiruLatest(Number(process.env.IKIRU_MAX_SERIES || 3)),
+    runner: () => fetchIkiruLatest(),
   },
 ];
 
 async function runCycle() {
-  logger.info("core", "Memulai siklus sinkronisasi katalog & chapter...", {
+  warnLegacyLimitArgs(logger);
+  logger.info("core", "Memulai siklus sinkronisasi katalog & chapter (tanpa batas jumlah)...", {
     githubActions: isGitHubActions,
     proxyConfigured: hasProxy,
   });
@@ -119,10 +120,12 @@ async function runCycle() {
     return true;
   });
 
+  const uniqueSeriesCount = new Set(uniqueItems.map((i) => i.slug)).size;
   const { saved, skipped } = await upsertUpdates(uniqueItems);
   logger.info("core", "Siklus selesai.", {
     totalFetched: collected.length,
-    unique: uniqueItems.length,
+    uniqueSeries: uniqueSeriesCount,
+    uniqueChapters: uniqueItems.length,
     saved,
     skippedDuplicates: skipped,
   });

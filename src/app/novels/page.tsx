@@ -1,30 +1,67 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Search, ScrollText } from "lucide-react";
-import { DEFAULT_CATALOG_PAGE_SIZE, fetchAllSeries, isNovelSeries } from "@/lib/catalog";
+import {
+  DEFAULT_CATALOG_PAGE_SIZE,
+  FULL_CATALOG_FETCH_LIMIT,
+  fetchAllSeries,
+  mergeDuplicateNovels,
+  normalizeSearchText,
+} from "@/lib/catalog";
 import { getSeriesByType } from "@/lib/mock-data";
 import { SeriesCard } from "@/components/SeriesCard";
+import { Pagination } from "@/components/Pagination";
 import type { Series } from "@/types";
 
-export default function NovelsDirectoryPage() {
-  const [allNovels, setAllNovels] = useState<Series[]>(() => getSeriesByType(["Novel"]));
+const PAGE_SIZE = DEFAULT_CATALOG_PAGE_SIZE; // 60 (6 kolom × 10 baris)
+
+function NovelsDirectoryContent() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const listTopRef = useRef<HTMLDivElement>(null);
+
+  const [allNovels, setAllNovels] = useState<Series[]>(() =>
+    mergeDuplicateNovels(getSeriesByType(["Novel"]))
+  );
+  const [query, setQuery] = useState("");
+  const [genre, setGenre] = useState("ALL");
+  const [langFilter, setLangFilter] = useState<"ALL" | "INA" | "ENG">("ALL");
+  const [sortBy, setSortBy] = useState<"latest" | "title">("latest");
+
+  const urlPage = Math.max(1, Number(searchParams.get("page")) || 1);
 
   useEffect(() => {
     let active = true;
-    fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE, { type: "novel" }).then(({ items }) => {
+    fetchAllSeries(FULL_CATALOG_FETCH_LIMIT, { type: "novel" }).then(({ items }) => {
       if (active) {
-        const novels = items.filter((s) => isNovelSeries(s));
-        if (novels.length > 0) setAllNovels(novels);
+        const merged = mergeDuplicateNovels(items);
+        if (merged.length > 0) setAllNovels(merged);
       }
     });
     return () => {
       active = false;
     };
   }, []);
-  const [query, setQuery] = useState("");
-  const [genre, setGenre] = useState("ALL");
-  const [langFilter, setLangFilter] = useState<"ALL" | "INA" | "ENG">("ALL");
+
+  const setPageInUrl = (page: number, shouldScroll = false) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("page", String(Math.max(1, page)));
+    router.push(`${pathname}?${params.toString()}`, { scroll: false });
+    if (shouldScroll) {
+      listTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const resetToFirstPage = () => {
+    if (urlPage !== 1) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("page", "1");
+      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+    }
+  };
 
   const genres = useMemo(
     () => Array.from(new Set(allNovels.flatMap((n) => n.genres))).sort(),
@@ -32,14 +69,32 @@ export default function NovelsDirectoryPage() {
   );
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return allNovels.filter((n) => {
+    const normQ = normalizeSearchText(query);
+    const list = allNovels.filter((n) => {
       if (genre !== "ALL" && !n.genres.includes(genre)) return false;
-      if (langFilter !== "ALL" && (n.language || "INA") !== langFilter) return false;
-      if (q && !n.title.toLowerCase().includes(q) && !n.altTitles.some((a) => a.toLowerCase().includes(q))) return false;
+      if (langFilter !== "ALL" && (n.language || "INA").toUpperCase() !== langFilter) return false;
+      if (normQ) {
+        const hay = [n.title, n.normalizedTitle || "", n.slug, ...(n.altTitles || [])]
+          .map(normalizeSearchText);
+        if (!hay.some((h) => h.includes(normQ))) return false;
+      }
       return true;
     });
-  }, [allNovels, query, genre, langFilter]);
+
+    if (sortBy === "title") {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return [...list].sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  }, [allNovels, query, genre, langFilter, sortBy]);
+
+  const totalItems = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+  const currentPage = Math.min(urlPage, totalPages);
+  const startIdx = (currentPage - 1) * PAGE_SIZE;
+  const endIdx = Math.min(startIdx + PAGE_SIZE, totalItems);
+  const pageItems = filtered.slice(startIdx, endIdx);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
@@ -51,7 +106,7 @@ export default function NovelsDirectoryPage() {
           </div>
           <h1 className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">List Novel</h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Koleksi light novel &amp; web novel dengan tipografi rata kanan-kiri yang nyaman dibaca.
+            Satu halaman per judul lengkap dengan pengelompokan volume &amp; chapter.
           </p>
         </div>
 
@@ -61,14 +116,20 @@ export default function NovelsDirectoryPage() {
             <input
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                resetToFirstPage();
+              }}
               placeholder="Cari novel..."
               className="rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-card dark:text-white"
             />
           </div>
           <select
             value={langFilter}
-            onChange={(e) => setLangFilter(e.target.value as "ALL" | "INA" | "ENG")}
+            onChange={(e) => {
+              setLangFilter(e.target.value as "ALL" | "INA" | "ENG");
+              resetToFirstPage();
+            }}
             className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-card dark:text-white"
           >
             <option value="ALL">Semua Bahasa</option>
@@ -77,7 +138,10 @@ export default function NovelsDirectoryPage() {
           </select>
           <select
             value={genre}
-            onChange={(e) => setGenre(e.target.value)}
+            onChange={(e) => {
+              setGenre(e.target.value);
+              resetToFirstPage();
+            }}
             className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-card dark:text-white"
           >
             <option value="ALL">Semua Genre</option>
@@ -85,20 +149,66 @@ export default function NovelsDirectoryPage() {
               <option key={g} value={g}>{g}</option>
             ))}
           </select>
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value as "latest" | "title");
+              resetToFirstPage();
+            }}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-card dark:text-white"
+          >
+            <option value="latest">Urut: Terbaru</option>
+            <option value="title">Urut: Judul (A–Z)</option>
+          </select>
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      <div ref={listTopRef} className="mb-4 scroll-mt-20">
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          {totalItems === 0 ? (
+            "Menampilkan 0 judul novel"
+          ) : (
+            <>
+              Menampilkan <strong>{startIdx + 1}–{endIdx}</strong> dari{" "}
+              <strong>{totalItems}</strong> judul novel
+            </>
+          )}
+        </p>
+      </div>
+
+      {pageItems.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 py-16 text-center text-sm text-slate-500 dark:border-surface-border dark:text-slate-400">
           Tidak ada novel yang cocok dengan pencarian Anda.
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-          {filtered.map((series) => (
-            <SeriesCard key={series.id} series={series} />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            {pageItems.map((series) => (
+              <SeriesCard key={series.id} series={series} />
+            ))}
+          </div>
+
+          <Pagination
+            currentPage={currentPage}
+            totalPages={totalPages}
+            onPageChange={(p) => setPageInUrl(p, true)}
+          />
+        </>
       )}
     </div>
+  );
+}
+
+export default function NovelsDirectoryPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-7xl px-4 py-16 text-center text-sm text-slate-400">
+          Memuat daftar novel...
+        </div>
+      }
+    >
+      <NovelsDirectoryContent />
+    </Suspense>
   );
 }

@@ -12,9 +12,10 @@ import {
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import { MOCK_SERIES, getSeriesBySlug, getSortedLatestUpdates } from "@/lib/mock-data";
 import { generateCoverSvg } from "@/lib/covers";
-import type { ChapterSummary, Series, SeriesType } from "@/types";
+import type { ChapterSummary, Series, SeriesType, VolumeGroup } from "@/types";
 
-export const DEFAULT_CATALOG_PAGE_SIZE = 200;
+export const DEFAULT_CATALOG_PAGE_SIZE = 60;
+export const FULL_CATALOG_FETCH_LIMIT = 1000;
 
 export function normalizeSearchText(text = ""): string {
   return String(text ?? "")
@@ -26,10 +27,65 @@ export function normalizeSearchText(text = ""): string {
     .trim();
 }
 
-/**
- * Normalisasi `type` secara case-insensitive agar dokumen lama/baru bertipe
- * `Novel`, `novel`, `LN`, `WN`, `light novel`, `web novel` tidak jatuh ke `Manga`.
- */
+export function stripNovelSuffixes(text = ""): string {
+  let clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+
+  const patterns = [
+    /\s*[\(\[]?\s*(?:vol(?:ume)?\.?\s*\d+(?:\.\d+)?)\s*(?:part|bagian|ch(?:apter)?\.?)?\s*\d*\s*[\)\]]?\s*$/i,
+    /\s*[\(\[]?\s*(?:chapter|ch\.?|bab|bagian|part|ep\.?)\s*\d+(?:\.\d+)?\s*[\)\]]?\s*$/i,
+    /\s*[\(\[]?\s*v\d+\s*[\)\]]?\s*$/i,
+    /\s*[\(\[]?\s*(?:prolog(?:ue)?|epilog(?:ue)?|side\s*story\s*\d*|extra\s*\d*)\s*[\)\]]?\s*$/i,
+    /[\s\-–—:|.,;!?]+$/,
+  ];
+
+  for (let pass = 0; pass < 4; pass++) {
+    const before = clean;
+    for (const re of patterns) {
+      clean = clean.replace(re, "").trim();
+    }
+    if (clean === before) break;
+  }
+
+  return clean || String(text ?? "").trim();
+}
+
+export function normalizeNovelBaseTitle(text = ""): string {
+  return normalizeSearchText(stripNovelSuffixes(text));
+}
+
+export function extractVolumeInfo(text = ""): { volumeNumber: number; volumeTitle: string } {
+  const raw = String(text ?? "").trim();
+  if (!raw) return { volumeNumber: 0, volumeTitle: "Tanpa Volume" };
+
+  const mLong = raw.match(/\bvol(?:ume)?\.?\s*0*(\d+(?:\.\d+)?)\b/i);
+  if (mLong) {
+    const num = Number(mLong[1]);
+    if (Number.isFinite(num)) return { volumeNumber: num, volumeTitle: `Volume ${num}` };
+  }
+
+  const mShort = raw.match(
+    /(?:^|[\s\-–—:(])v0*(\d+)(?=$|[\s\-–—:).,]|\s+(?:ch|chapter|bab|part|bagian))/i
+  );
+  if (mShort) {
+    const num = Number(mShort[1]);
+    if (Number.isFinite(num)) return { volumeNumber: num, volumeTitle: `Volume ${num}` };
+  }
+
+  return { volumeNumber: 0, volumeTitle: "Tanpa Volume" };
+}
+
+export function isPlaceholderCover(url?: string): boolean {
+  const s = String(url ?? "").trim().toLowerCase();
+  if (!s) return true;
+  return (
+    s.startsWith("data:image/svg") ||
+    s.includes("placeholder.com") ||
+    s.includes("via.placeholder") ||
+    s.includes("no-image")
+  );
+}
+
 export function normalizeSeriesType(rawType: unknown): SeriesType {
   const val = String(rawType ?? "").trim().toLowerCase();
   if (
@@ -54,9 +110,8 @@ export function isBloggerSource(source?: string, sourceName?: string): boolean {
 export function formatSourceLabel(source?: string, sourceName?: string): string {
   if (isBloggerSource(source, sourceName)) return "Metoya Blog";
   if (sourceName && sourceName.trim()) {
-    if (sourceName.trim().toLowerCase() === "blogspot.com" || sourceName.trim().toLowerCase() === "blogger.com") {
-      return "Metoya Blog";
-    }
+    const low = sourceName.trim().toLowerCase();
+    if (low === "blogspot.com" || low === "blogger.com") return "Metoya Blog";
     return sourceName.trim();
   }
   return source || "";
@@ -72,10 +127,12 @@ function parseChapterArray(seriesId: string, rawList: unknown): ChapterSummary[]
     const obj = (ch || {}) as Record<string, unknown>;
     const rawSource = typeof obj.source === "string" ? obj.source : undefined;
     const rawSourceName = typeof obj.sourceName === "string" ? obj.sourceName : undefined;
+    const num = Number(obj.number ?? 0);
     return {
-      id: typeof obj.id === "string" ? obj.id : `${seriesId}-ch-${obj.number}`,
-      number: Number(obj.number ?? 0),
-      title: typeof obj.title === "string" ? obj.title : `Chapter ${obj.number ?? ""}`,
+      id: typeof obj.id === "string" ? obj.id : `${seriesId}-ch-${num}`,
+      number: num,
+      title: typeof obj.title === "string" ? obj.title : `Chapter ${num}`,
+      slug: typeof obj.slug === "string" ? obj.slug : undefined,
       releasedAt: typeof obj.releasedAt === "string" ? obj.releasedAt : new Date().toISOString(),
       images: Array.isArray(obj.images)
         ? obj.images.filter((u): u is string => typeof u === "string")
@@ -91,13 +148,129 @@ function parseChapterArray(seriesId: string, rawList: unknown): ChapterSummary[]
         typeof obj.mangadexChapterId === "string" ? obj.mangadexChapterId : undefined,
       pagesFetchedAt:
         typeof obj.pagesFetchedAt === "string" ? obj.pagesFetchedAt : undefined,
+      volumeNumber:
+        obj.volumeNumber !== undefined && Number.isFinite(Number(obj.volumeNumber))
+          ? Number(obj.volumeNumber)
+          : undefined,
+      volumeTitle: typeof obj.volumeTitle === "string" ? obj.volumeTitle : undefined,
+      order: obj.order !== undefined && Number.isFinite(Number(obj.order)) ? Number(obj.order) : num,
     };
   });
 }
 
+function parseVolumesArray(seriesId: string, rawVolumes: unknown): VolumeGroup[] {
+  if (!Array.isArray(rawVolumes)) return [];
+  return rawVolumes
+    .map((v) => {
+      const obj = (v || {}) as Record<string, unknown>;
+      const num = Number.isFinite(Number(obj.number)) ? Number(obj.number) : 0;
+      const chapters = parseChapterArray(seriesId, obj.chapters).sort(
+        (a, b) => (a.order ?? a.number) - (b.order ?? b.number)
+      );
+      return {
+        number: num,
+        title:
+          typeof obj.title === "string" && obj.title.trim()
+            ? obj.title
+            : num > 0
+            ? `Volume ${num}`
+            : "Tanpa Volume",
+        order: Number.isFinite(Number(obj.order)) ? Number(obj.order) : num,
+        chapters,
+      };
+    })
+    .sort((a, b) => a.order - b.order);
+}
+
+export function groupChaptersIntoVolumes(
+  seriesTitle: string,
+  chapters: ChapterSummary[]
+): VolumeGroup[] {
+  const volMap = new Map<number, VolumeGroup>();
+
+  for (const ch of chapters) {
+    const inferred =
+      ch.volumeNumber !== undefined
+        ? {
+            volumeNumber: ch.volumeNumber,
+            volumeTitle:
+              ch.volumeTitle || (ch.volumeNumber > 0 ? `Volume ${ch.volumeNumber}` : "Tanpa Volume"),
+          }
+        : extractVolumeInfo(`${seriesTitle} ${ch.title}`);
+
+    const vNum = inferred.volumeNumber;
+    if (!volMap.has(vNum)) {
+      volMap.set(vNum, {
+        number: vNum,
+        title: inferred.volumeTitle,
+        order: vNum,
+        chapters: [],
+      });
+    }
+    volMap.get(vNum)!.chapters.push(ch);
+  }
+
+  return Array.from(volMap.values())
+    .sort((a, b) => a.order - b.order)
+    .map((v) => ({
+      ...v,
+      chapters: v.chapters.sort((a, b) => (a.order ?? a.number) - (b.order ?? b.number)),
+    }));
+}
+
 /**
- * Normalisasi kompatibel untuk dokumen komik/novel LAMA maupun BARU di Firestore.
+ * Gabungkan entri novel duplikat yang mungkin masih terpecah per volume/chapter
+ * agar halaman List Novel selalu menampilkan 1 kartu per judul unik.
  */
+export function mergeDuplicateNovels(items: Series[]): Series[] {
+  const map = new Map<string, Series>();
+
+  for (const item of items) {
+    if (!isNovelSeries(item)) continue;
+    const baseTitle = stripNovelSuffixes(item.title);
+    const key = normalizeNovelBaseTitle(item.title) || item.slug;
+    const volInfo = extractVolumeInfo(item.title);
+
+    if (!map.has(key)) {
+      map.set(key, {
+        ...item,
+        title: baseTitle,
+        normalizedTitle: key,
+        chapters: [...item.chapters],
+        altTitles: item.title !== baseTitle ? [item.title, ...item.altTitles] : [...item.altTitles],
+      });
+      continue;
+    }
+
+    const existing = map.get(key)!;
+    // Prioritaskan cover asli non-placeholder dari Volume 1 jika ada
+    if (!isPlaceholderCover(item.coverUrl)) {
+      if (volInfo.volumeNumber === 1 || isPlaceholderCover(existing.coverUrl)) {
+        existing.cover = item.coverUrl;
+        existing.coverUrl = item.coverUrl;
+      }
+    }
+
+    if (new Date(item.updatedAt).getTime() > new Date(existing.updatedAt).getTime()) {
+      existing.updatedAt = item.updatedAt;
+    }
+
+    const mergedChMap = new Map<string, ChapterSummary>();
+    for (const ch of [...existing.chapters, ...item.chapters]) {
+      mergedChMap.set(`${ch.source || "default"}::${ch.number}`, ch);
+    }
+    existing.chapters = Array.from(mergedChMap.values()).sort((a, b) => a.number - b.number);
+    existing.genres = Array.from(new Set([...existing.genres, ...item.genres]));
+    existing.altTitles = Array.from(
+      new Set([...existing.altTitles, item.title, ...item.altTitles])
+    ).filter((t) => t !== existing.title);
+  }
+
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
+}
+
 export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>): Series {
   const title = typeof raw.title === "string" && raw.title.trim() ? raw.title : id;
   const rawSource = typeof raw.source === "string" ? raw.source : undefined;
@@ -106,7 +279,15 @@ export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>
 
   const bundledChapters = parseChapterArray(id, raw.chapters);
   const latestChapters = parseChapterArray(id, raw.latestChapters);
-  const chapters = latestChapters.length > 0 ? latestChapters : bundledChapters.slice(-3);
+  const volumes = parseVolumesArray(id, raw.volumes);
+  const volumeChapters = volumes.flatMap((v) => v.chapters);
+
+  const chapters =
+    latestChapters.length > 0
+      ? latestChapters
+      : bundledChapters.length > 0
+      ? bundledChapters.slice(-3)
+      : volumeChapters.slice(-3);
 
   const coverUrl =
     typeof raw.cover === "string" && raw.cover.trim()
@@ -125,6 +306,8 @@ export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>
     normalizedTitle:
       typeof raw.normalizedTitle === "string" && raw.normalizedTitle.trim()
         ? raw.normalizedTitle
+        : type === "Novel"
+        ? normalizeNovelBaseTitle(title)
         : normalizeSearchText(title),
     altTitles: Array.isArray(raw.altTitles)
       ? raw.altTitles.filter((a): a is string => typeof a === "string")
@@ -150,6 +333,7 @@ export function normalizeSeriesDocument(id: string, raw: Record<string, unknown>
     updatedAt:
       typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
     chapters,
+    volumes: volumes.length > 0 ? volumes : undefined,
   };
 }
 
@@ -161,7 +345,7 @@ export interface CatalogPageResult {
 }
 
 export async function fetchAllSeries(
-  maxItems = DEFAULT_CATALOG_PAGE_SIZE,
+  maxItems = FULL_CATALOG_FETCH_LIMIT,
   options: { skipApiCache?: boolean; after?: string; type?: "all" | "comic" | "novel" } = {}
 ): Promise<CatalogPageResult> {
   if (typeof window !== "undefined" && !options.skipApiCache) {
@@ -190,7 +374,7 @@ export async function fetchAllSeries(
     const allMock = getSortedLatestUpdates();
     const filteredMock =
       options.type === "novel"
-        ? allMock.filter((s) => isNovelSeries(s))
+        ? mergeDuplicateNovels(allMock)
         : options.type === "comic"
         ? allMock.filter((s) => !isNovelSeries(s))
         : allMock;
@@ -227,11 +411,10 @@ export async function fetchAllSeries(
     }
 
     const extraDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
-    // Pastikan dokumen Novel / Blogger tidak terpotong oleh urutan updatedAt MangaDex
     if (!options.after && (options.type === "novel" || options.type === "all" || !options.type)) {
       const [novelSnap, bloggerSnap] = await Promise.allSettled([
-        getDocs(query(collection(db, "series"), where("type", "in", ["Novel", "novel", "LN", "WN"]), limit(200))),
-        getDocs(query(collection(db, "series"), where("sourceName", "==", "Metoya Blog"), limit(200))),
+        getDocs(query(collection(db, "series"), where("type", "in", ["Novel", "novel", "LN", "WN"]), limit(500))),
+        getDocs(query(collection(db, "series"), where("sourceName", "==", "Metoya Blog"), limit(500))),
       ]);
       if (novelSnap.status === "fulfilled") {
         for (const d of novelSnap.value.docs) {
@@ -275,7 +458,7 @@ export async function fetchAllSeries(
 
     const filtered =
       options.type === "novel"
-        ? items.filter((s) => isNovelSeries(s))
+        ? mergeDuplicateNovels(items)
         : options.type === "comic"
         ? items.filter((s) => !isNovelSeries(s))
         : items;
@@ -308,25 +491,31 @@ export async function fetchSeriesBySlug(slug: string): Promise<Series | null> {
         const raw = seriesSnap.data() as Record<string, unknown>;
         const base = normalizeSeriesDocument(seriesSnap.id, raw);
 
-        // Gabungkan array bundel `chapters` (jika ada) dengan subkoleksi `series/{slug}/chapters`
         const bundled = parseChapterArray(seriesSnap.id, raw.chapters);
+        const volChapters = (base.volumes || []).flatMap((v) => v.chapters);
         const chapSnap = await getDocs(collection(db, "series", slug, "chapters"));
         const subChapters = chapSnap.docs.map((d) =>
           parseChapterArray(seriesSnap.id, [{ id: d.id, ...d.data() }])[0]
         );
 
         const mergedMap = new Map<string, ChapterSummary>();
-        for (const ch of [...bundled, ...subChapters]) {
+        for (const ch of [...bundled, ...volChapters, ...subChapters]) {
           if (!ch) continue;
           const key = `${ch.source || "default"}::${ch.number}`;
           mergedMap.set(key, ch);
         }
 
         const chapters = Array.from(mergedMap.values()).sort((a, b) => a.number - b.number);
+        const volumes = isNovelSeries(base)
+          ? base.volumes && base.volumes.length > 0
+            ? base.volumes
+            : groupChaptersIntoVolumes(base.title, chapters)
+          : undefined;
 
         return {
           ...base,
           chapters: chapters.length > 0 ? chapters : base.chapters,
+          volumes,
         };
       }
     } catch (err) {
@@ -334,7 +523,11 @@ export async function fetchSeriesBySlug(slug: string): Promise<Series | null> {
     }
   }
 
-  return getSeriesBySlug(slug) ?? null;
+  const mock = getSeriesBySlug(slug);
+  if (!mock) return null;
+  return isNovelSeries(mock)
+    ? { ...mock, volumes: groupChaptersIntoVolumes(mock.title, mock.chapters) }
+    : mock;
 }
 
 export function getGenresFromSeries(items: Series[]): string[] {

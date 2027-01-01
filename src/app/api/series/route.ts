@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminFirestore } from "@/lib/firebase-admin";
-import { fetchAllSeries, isNovelSeries, normalizeSeriesDocument } from "@/lib/catalog";
+import {
+  fetchAllSeries,
+  isNovelSeries,
+  mergeDuplicateNovels,
+  normalizeSeriesDocument,
+} from "@/lib/catalog";
 import { getSortedLatestUpdates } from "@/lib/mock-data";
 import type { Series } from "@/types";
 
 export const revalidate = 300;
 
-const DEFAULT_PAGE_SIZE = 200;
-const MAX_PAGE_SIZE = 500;
+const DEFAULT_PAGE_SIZE = 1000;
+const MAX_PAGE_SIZE = 1000;
 
 /**
  * Cached paginated catalog endpoint (default 200 item per halaman, maks 500).
@@ -117,7 +122,7 @@ export async function GET(request: NextRequest) {
 
       const filtered =
         typeParam === "novel"
-          ? items.filter((s) => isNovelSeries(s))
+          ? mergeDuplicateNovels(items)
           : typeParam === "comic"
           ? items.filter((s) => !isNovelSeries(s))
           : items;

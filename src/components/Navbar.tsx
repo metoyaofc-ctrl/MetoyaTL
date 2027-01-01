@@ -208,7 +208,7 @@ export function Navbar() {
                   {results.slice(0, 8).map((item) => (
                     <li key={item.id}>
                       <Link
-                        href={`/series/${item.slug}`}
+                        href={item.type === "Novel" ? `/novel/${item.slug}` : `/series/${item.slug}`}
                         onClick={() => {
                           setSearchOpen(false);
                           setQuery("");
@@ -353,7 +353,7 @@ export function Navbar() {
                 results.map((item) => (
                   <Link
                     key={item.id}
-                    href={`/series/${item.slug}`}
+                    href={item.type === "Novel" ? `/novel/${item.slug}` : `/series/${item.slug}`}
                     onClick={() => {
                       setMobileMenuOpen(false);
                       setQuery("");

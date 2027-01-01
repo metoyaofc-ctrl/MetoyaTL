@@ -114,7 +114,7 @@ function ProfileContent() {
         ) : (
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
             {bookmarks.map((bm) => (
-              <Link key={bm.seriesId} href={`/series/${bm.slug}`} className="group overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:border-brand-500/40 dark:border-surface-border dark:bg-surface-card">
+              <Link key={bm.seriesId} href={bm.type === "Novel" ? `/novel/${bm.slug}` : `/series/${bm.slug}`} className="group overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:border-brand-500/40 dark:border-surface-border dark:bg-surface-card">
                 <div className="relative aspect-[5/7] overflow-hidden bg-slate-900">
                   <img src={bm.coverUrl} alt={bm.title} loading="lazy" className="h-full w-full object-cover transition group-hover:scale-[1.03]" />
                   <span className={cn("absolute left-2 top-2 rounded border px-1.5 py-0.5 text-[10px] font-semibold backdrop-blur-md", getTypeBadgeClasses(bm.type))}>

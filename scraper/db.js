@@ -1,6 +1,13 @@
 import admin from "firebase-admin";
 import { logger } from "./logger.js";
-import { normalizeTitle, slugify } from "./utils.js";
+import {
+  extractVolumeInfo,
+  isPlaceholderCover,
+  normalizeNovelBaseTitle,
+  normalizeTitle,
+  slugify,
+  stripNovelSuffixes,
+} from "./utils.js";
 
 let firestore = null;
 const dryRun = process.env.SCRAPER_DRY_RUN !== "false";
@@ -97,16 +104,100 @@ function existsDataCheckNeedsUpdate(existingData, chapterPayload, item) {
   return false;
 }
 
+function buildNovelVolumesHierarchy(existingVolumes = [], newChapters = []) {
+  const volMap = new Map();
+
+  if (Array.isArray(existingVolumes)) {
+    for (const v of existingVolumes) {
+      if (!v || typeof v !== "object") continue;
+      const vNum = Number.isFinite(Number(v.number)) ? Number(v.number) : 0;
+      const vTitle = v.title || (vNum > 0 ? `Volume ${vNum}` : "Tanpa Volume");
+      const chMap = new Map();
+      if (Array.isArray(v.chapters)) {
+        for (const c of v.chapters) {
+          if (!c || typeof c !== "object") continue;
+          const cKey = `${c.source || "default"}::${c.number}`;
+          chMap.set(cKey, c);
+        }
+      }
+      volMap.set(vNum, { number: vNum, title: vTitle, order: vNum, chapters: chMap });
+    }
+  }
+
+  for (const ch of newChapters) {
+    const vNum = Number.isFinite(Number(ch.volumeNumber)) ? Number(ch.volumeNumber) : 0;
+    const vTitle = ch.volumeTitle || (vNum > 0 ? `Volume ${vNum}` : "Tanpa Volume");
+    if (!volMap.has(vNum)) {
+      volMap.set(vNum, { number: vNum, title: vTitle, order: vNum, chapters: new Map() });
+    }
+    const group = volMap.get(vNum);
+    const cKey = `${ch.source || "default"}::${ch.number}`;
+    group.chapters.set(cKey, {
+      id: ch.id,
+      number: ch.number,
+      title: ch.title,
+      slug: ch.slug || ch.id,
+      source: ch.source,
+      sourceName: ch.sourceName,
+      sourceUrl: ch.sourceUrl || "",
+      order: ch.number,
+      releasedAt: ch.releasedAt,
+    });
+  }
+
+  return Array.from(volMap.values())
+    .sort((a, b) => a.order - b.order)
+    .map((v) => ({
+      number: v.number,
+      title: v.title,
+      order: v.order,
+      chapters: Array.from(v.chapters.values()).sort((a, b) => a.order - b.order),
+    }));
+}
+
+function pickBestCover(group, existingSeries) {
+  const existingCover = existingSeries?.cover || existingSeries?.coverUrl || "";
+  const hasVol1InGroup = group.find(
+    (g) => Number(g.volumeNumber) === 1 && !isPlaceholderCover(g.cover || g.coverUrl)
+  );
+  if (hasVol1InGroup) {
+    return hasVol1InGroup.cover || hasVol1InGroup.coverUrl;
+  }
+
+  const anyValidIncoming = group.find((g) => !isPlaceholderCover(g.cover || g.coverUrl));
+  const incomingCover = anyValidIncoming?.cover || anyValidIncoming?.coverUrl || "";
+  const sample = group[0];
+
+  const shouldRefreshCover =
+    Boolean(sample?.refreshCover) ||
+    incomingCover.includes("cvr.voratoon.me") ||
+    existingCover.includes("cvr.voratoon.me") ||
+    incomingCover.includes("cdn.ikiru.app") ||
+    existingCover.includes("cdn.ikiru.app") ||
+    isPlaceholderCover(existingCover);
+
+  if (shouldRefreshCover && incomingCover) return incomingCover;
+  return !isPlaceholderCover(existingCover) ? existingCover : incomingCover;
+}
+
 function findMatchingSlug(sample, byNorm) {
+  const isNovel = String(sample.type || "").toLowerCase() === "novel";
+  const baseNorm = isNovel
+    ? normalizeNovelBaseTitle(sample.title)
+    : sample.normalizedTitle || normalizeTitle(sample.title);
+
   const candidates = [
+    baseNorm,
     sample.normalizedTitle || normalizeTitle(sample.title),
-    ...(Array.isArray(sample.altTitles) ? sample.altTitles.map(normalizeTitle) : []),
+    ...(Array.isArray(sample.altTitles)
+      ? sample.altTitles.map((t) => (isNovel ? normalizeNovelBaseTitle(t) : normalizeTitle(t)))
+      : []),
   ].filter(Boolean);
 
   for (const key of candidates) {
     if (byNorm.has(key)) return byNorm.get(key);
   }
-  return sample.slug || slugify(sample.title);
+  return isNovel ? slugify(stripNovelSuffixes(sample.title)) : sample.slug || slugify(sample.title);
 }
 
 /**
@@ -202,6 +293,15 @@ export async function upsertUpdates(items) {
       if (item.language) {
         chapterPayload.language = item.language;
       }
+      if (item.volumeNumber !== undefined) {
+        chapterPayload.volumeNumber = Number(item.volumeNumber);
+        chapterPayload.volumeTitle =
+          item.volumeTitle || (Number(item.volumeNumber) > 0 ? `Volume ${item.volumeNumber}` : "Tanpa Volume");
+      } else if (String(item.type || "").toLowerCase() === "novel") {
+        const vInfo = extractVolumeInfo(`${item.title} ${item.chapterTitle}`);
+        chapterPayload.volumeNumber = vInfo.volumeNumber;
+        chapterPayload.volumeTitle = vInfo.volumeTitle;
+      }
       if (Array.isArray(item.content) && item.content.length > 0) {
         chapterPayload.content = item.content;
       }
@@ -263,18 +363,16 @@ export async function upsertUpdates(items) {
       .sort((a, b) => Number(b.number) - Number(a.number))
       .slice(0, 3);
 
-    const incomingCover = sample.cover || sample.coverUrl || "";
-    const existingCover = existingSeries?.cover || existingSeries?.coverUrl || "";
-    const shouldRefreshCover =
-      Boolean(sample.refreshCover) ||
-      incomingCover.includes("cvr.voratoon.me") ||
-      existingCover.includes("cvr.voratoon.me") ||
-      incomingCover.includes("cdn.ikiru.app") ||
-      existingCover.includes("cdn.ikiru.app") ||
-      !existingCover;
-
-    const bestCover =
-      shouldRefreshCover && incomingCover ? incomingCover : existingCover || incomingCover;
+    const bestCover = pickBestCover(group, existingSeries);
+    const isNovelSeries =
+      String(sample.forceMetadataSync ? sample.type : existingSeries?.type || sample.type || "").toLowerCase() ===
+      "novel";
+    const volumesPayload = isNovelSeries
+      ? buildNovelVolumesHierarchy(
+          existingSeries?.volumes,
+          pendingWrites.map((w) => w.chapterPayload)
+        )
+      : undefined;
 
     batch.set(
       seriesRef,
@@ -285,7 +383,7 @@ export async function upsertUpdates(items) {
         normalizedTitle:
           existingSeries?.normalizedTitle ||
           sample.normalizedTitle ||
-          normalizeTitle(sample.title),
+          (isNovelSeries ? normalizeNovelBaseTitle(sample.title) : normalizeTitle(sample.title)),
         altTitles: mergedAltTitles,
         type: sample.forceMetadataSync
           ? sample.type || existingSeries?.type || "Manga"
@@ -309,6 +407,7 @@ export async function upsertUpdates(items) {
         sourceName: existingSeries?.sourceName || sample.sourceName,
         ...(sample.mangadexId ? { mangadexId: sample.mangadexId } : {}),
         latestChapters,
+        ...(volumesPayload ? { volumes: volumesPayload } : {}),
       },
       { merge: true }
     );

@@ -4,7 +4,11 @@ import {
   detectCloudflareBlock,
   formatHttpError,
   normalizeTitle,
+  normalizeNovelBaseTitle,
+  stripNovelSuffixes,
+  extractVolumeInfo,
   parseChapterNumber,
+  sleep,
   slugify,
   withRetry,
 } from "../utils.js";
@@ -19,8 +23,7 @@ import { logger } from "../logger.js";
  * - Fallback otomatis ke `scrapling_worker.py --source ikiru` jika terkena 403/Cloudflare.
  */
 const BASE_URL = (process.env.IKIRU_BASE_URL || "https://v1.ikiru.ws").replace(/\/+$/, "");
-const MAX_SERIES_PER_RUN = Number(process.env.IKIRU_MAX_SERIES || 25);
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.IKIRU_MAX_CHAPTERS || 20);
+const REQUEST_DELAY_MS = Number(process.env.IKIRU_DELAY_MS || 200);
 
 function makeClient() {
   return createHttpClient({
@@ -60,17 +63,16 @@ function inferIkiruType(text = "", chapterText = "", href = "") {
   return "Manga";
 }
 
-function parseIkiruListHtml(html, baseUrl, limitSeries) {
+function parseIkiruListHtml(html, baseUrl) {
   const $ = cheerio.load(html);
   const entries = [];
   const seenUrls = new Set();
 
-  // Tangkap kartu dari bagian Populer Today, Project Update, Latest Update, dan Novel Update
+  // Tangkap seluruh kartu dari Populer Today, Project Update, Latest Update, dan Novel Update
   const selectors =
     ".listupd .bsx, .bs, .uta, .series-card, .novel-card, article, a[href*='/manga/'], a[href*='/novel/'], a[href*='/series/']";
 
   $(selectors).each((_, el) => {
-    if (entries.length >= limitSeries) return false;
     const node = $(el);
     const linkEl = node.is("a") ? node : node.find("a[href]").first();
     const href = linkEl.attr("href") || "";
@@ -247,7 +249,7 @@ async function fetchIkiruChapterContent(client, chapterUrl, isNovel) {
   }
 }
 
-export async function fetchIkiruLatest(limitSeries = MAX_SERIES_PER_RUN) {
+export async function fetchIkiruLatest() {
   const client = makeClient();
   const listUrl = `${BASE_URL}/`;
   let usedScrapling = false;
@@ -269,7 +271,7 @@ export async function fetchIkiruLatest(limitSeries = MAX_SERIES_PER_RUN) {
       });
     }
 
-    seriesEntries = parseIkiruListHtml(html, BASE_URL, limitSeries);
+    seriesEntries = parseIkiruListHtml(html, BASE_URL);
     if (seriesEntries.length === 0) {
       throw Object.assign(new Error("0 item ditemukan di HTML ikiru"), {
         response: { status: 403 },
@@ -281,13 +283,13 @@ export async function fetchIkiruLatest(limitSeries = MAX_SERIES_PER_RUN) {
       const py = await runScraplingWorker({ source: "ikiru", mode: "list", url: listUrl });
       httpStatus = py.status;
       finalUrl = py.finalUrl || listUrl;
-      seriesEntries = (py.items || []).slice(0, limitSeries);
+      seriesEntries = py.items || [];
     } else {
       throw err;
     }
   }
 
-  logger.info("Ikiru", "Diagnostik daftar Ikiru.", {
+  logger.info("Ikiru", "Diagnostik daftar Ikiru (tanpa batas jumlah).", {
     httpStatus,
     finalUrl,
     usedScrapling,
@@ -296,23 +298,32 @@ export async function fetchIkiruLatest(limitSeries = MAX_SERIES_PER_RUN) {
   });
 
   const results = [];
-  for (const entry of seriesEntries) {
+  for (let sIdx = 0; sIdx < seriesEntries.length; sIdx++) {
+    const entry = seriesEntries[sIdx];
     try {
       const detail = await fetchIkiruDetail(client, entry.url, entry);
       if (detail.usedScrapling) usedScrapling = true;
       if (!detail.title) continue;
 
       const isNovel = detail.type === "Novel";
-      const picked = (detail.chapters || []).slice(-MAX_CHAPTERS_PER_SERIES);
+      const baseTitle = isNovel ? stripNovelSuffixes(detail.title) : detail.title;
+      const volInfo = isNovel ? extractVolumeInfo(detail.title) : { volumeNumber: 0, volumeTitle: "Tanpa Volume" };
+      const allChapters = detail.chapters || [];
 
-      for (const ch of picked) {
+      logger.info(
+        "Ikiru",
+        `[${sIdx + 1}/${seriesEntries.length}] "${baseTitle}" (${detail.type}) — ${allChapters.length} chapter.`
+      );
+
+      for (const ch of allChapters) {
+        const chVol = isNovel ? extractVolumeInfo(`${detail.title} ${ch.chapterTitle}`) : volInfo;
         const chContent = await fetchIkiruChapterContent(client, ch.chapterUrl, isNovel);
         results.push({
           source: "ikiru",
           sourceName: "Ikiru",
-          slug: slugify(detail.title),
-          title: detail.title,
-          normalizedTitle: normalizeTitle(detail.title),
+          slug: slugify(baseTitle),
+          title: baseTitle,
+          normalizedTitle: isNovel ? normalizeNovelBaseTitle(baseTitle) : normalizeTitle(baseTitle),
           altTitles: [],
           type: detail.type || "Manga",
           language: "INA",
@@ -323,6 +334,8 @@ export async function fetchIkiruLatest(limitSeries = MAX_SERIES_PER_RUN) {
           coverUrl: detail.coverUrl || entry.coverUrl || "",
           // URL cover cdn.ikiru.app memakai md5 + expires -> selalu segarkan
           refreshCover: true,
+          volumeNumber: chVol.volumeNumber || volInfo.volumeNumber,
+          volumeTitle: chVol.volumeNumber ? chVol.volumeTitle : volInfo.volumeTitle,
           chapterNumber: ch.chapterNumber,
           chapterTitle: ch.chapterTitle,
           releasedAt: new Date().toISOString(),
@@ -331,6 +344,7 @@ export async function fetchIkiruLatest(limitSeries = MAX_SERIES_PER_RUN) {
           content: isNovel ? chContent.content || [] : undefined,
           contentHtml: isNovel ? chContent.contentHtml || "" : undefined,
         });
+        if (REQUEST_DELAY_MS > 0) await sleep(REQUEST_DELAY_MS);
       }
     } catch (err) {
       logger.warn("Ikiru", `Lewati seri ${entry.url}: ${formatHttpError(err)}`);

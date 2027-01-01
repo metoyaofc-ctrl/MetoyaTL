@@ -1,18 +1,23 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
-import { Filter, Check, X, RotateCcw, Search, Loader2 } from "lucide-react";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Filter, Check, X, RotateCcw, Search } from "lucide-react";
 import {
   DEFAULT_CATALOG_PAGE_SIZE,
+  FULL_CATALOG_FETCH_LIMIT,
   fetchAllSeries,
   getGenresFromSeries,
+  normalizeSearchText,
 } from "@/lib/catalog";
 import { getSeriesByType } from "@/lib/mock-data";
 import { SeriesCard } from "@/components/SeriesCard";
+import { Pagination } from "@/components/Pagination";
 import type { ComicType, FilterState, Series } from "@/types";
 import { cn } from "@/lib/utils";
 
 const COMIC_TYPES: ComicType[] = ["Manga", "Manhwa", "Manhua"];
+const PAGE_SIZE = DEFAULT_CATALOG_PAGE_SIZE; // 60 (6 kolom × 10 baris)
 
 function nextFilterState(current: FilterState): FilterState {
   if (current === "neutral") return "include";
@@ -20,46 +25,13 @@ function nextFilterState(current: FilterState): FilterState {
   return "neutral";
 }
 
-export default function ComicsDirectoryPage() {
+function ComicsDirectoryContent() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const listTopRef = useRef<HTMLDivElement>(null);
+
   const [allComics, setAllComics] = useState<Series[]>(() => getSeriesByType(COMIC_TYPES));
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE).then((res) => {
-      if (active) {
-        setAllComics(res.items.filter((s) => COMIC_TYPES.includes(s.type as ComicType)));
-        setNextCursor(res.nextCursor);
-        setHasMore(res.hasMore);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleLoadMore = async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const res = await fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE, {
-        after: nextCursor,
-      });
-      const more = res.items.filter((s) => COMIC_TYPES.includes(s.type as ComicType));
-      setAllComics((prev) => {
-        const seen = new Set(prev.map((s) => s.id));
-        return [...prev, ...more.filter((s) => !seen.has(s.id))];
-      });
-      setNextCursor(res.nextCursor);
-      setHasMore(res.hasMore);
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
-  const allGenres = useMemo(() => getGenresFromSeries(allComics), [allComics]);
   const [typeFilters, setTypeFilters] = useState<Record<ComicType, FilterState>>({
     Manga: "neutral",
     Manhwa: "neutral",
@@ -67,34 +39,92 @@ export default function ComicsDirectoryPage() {
   });
   const [selectedGenre, setSelectedGenre] = useState<string>("ALL");
   const [searchText, setSearchText] = useState("");
+  const [sortBy, setSortBy] = useState<"latest" | "title">("latest");
 
+  const urlPage = Math.max(1, Number(searchParams.get("page")) || 1);
+
+  useEffect(() => {
+    let active = true;
+    fetchAllSeries(FULL_CATALOG_FETCH_LIMIT, { type: "comic" }).then((res) => {
+      if (active) {
+        setAllComics(res.items.filter((s) => COMIC_TYPES.includes(s.type as ComicType)));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const setPageInUrl = (page: number, shouldScroll = false) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("page", String(Math.max(1, page)));
+    router.push(`${pathname}?${params.toString()}`, { scroll: false });
+    if (shouldScroll) {
+      listTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const resetToFirstPage = () => {
+    if (urlPage !== 1) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("page", "1");
+      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+    }
+  };
+
+  const allGenres = useMemo(() => getGenresFromSeries(allComics), [allComics]);
   const includedTypes = COMIC_TYPES.filter((t) => typeFilters[t] === "include");
   const excludedTypes = COMIC_TYPES.filter((t) => typeFilters[t] === "exclude");
 
   const filtered = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
-    return allComics.filter((item) => {
+    const normQ = normalizeSearchText(searchText);
+    const list = allComics.filter((item) => {
       const t = item.type as ComicType;
       if (includedTypes.length > 0 && !includedTypes.includes(t)) return false;
       if (excludedTypes.includes(t)) return false;
       if (selectedGenre !== "ALL" && !item.genres.includes(selectedGenre)) return false;
-      if (q && !item.title.toLowerCase().includes(q) && !item.altTitles.some((a) => a.toLowerCase().includes(q))) return false;
+      if (normQ) {
+        const hay = [item.title, item.normalizedTitle || "", item.slug, ...(item.altTitles || [])]
+          .map(normalizeSearchText);
+        if (!hay.some((h) => h.includes(normQ))) return false;
+      }
       return true;
     });
-  }, [allComics, includedTypes, excludedTypes, selectedGenre, searchText]);
+
+    if (sortBy === "title") {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return [...list].sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  }, [allComics, includedTypes, excludedTypes, selectedGenre, searchText, sortBy]);
+
+  const totalItems = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+  const currentPage = Math.min(urlPage, totalPages);
+  const startIdx = (currentPage - 1) * PAGE_SIZE;
+  const endIdx = Math.min(startIdx + PAGE_SIZE, totalItems);
+  const pageItems = filtered.slice(startIdx, endIdx);
 
   const toggleType = (type: ComicType) => {
     setTypeFilters((prev) => ({ ...prev, [type]: nextFilterState(prev[type]) }));
+    resetToFirstPage();
   };
 
   const resetFilters = () => {
     setTypeFilters({ Manga: "neutral", Manhwa: "neutral", Manhua: "neutral" });
     setSelectedGenre("ALL");
     setSearchText("");
+    setSortBy("latest");
+    resetToFirstPage();
   };
 
   const hasActiveFilters =
-    includedTypes.length > 0 || excludedTypes.length > 0 || selectedGenre !== "ALL" || searchText.trim() !== "";
+    includedTypes.length > 0 ||
+    excludedTypes.length > 0 ||
+    selectedGenre !== "ALL" ||
+    searchText.trim() !== "" ||
+    sortBy !== "latest";
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
@@ -146,7 +176,10 @@ export default function ComicsDirectoryPage() {
               <input
                 type="search"
                 value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
+                onChange={(e) => {
+                  setSearchText(e.target.value);
+                  resetToFirstPage();
+                }}
                 placeholder="Filter judul..."
                 className="rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-dark dark:text-white"
               />
@@ -154,13 +187,28 @@ export default function ComicsDirectoryPage() {
 
             <select
               value={selectedGenre}
-              onChange={(e) => setSelectedGenre(e.target.value)}
+              onChange={(e) => {
+                setSelectedGenre(e.target.value);
+                resetToFirstPage();
+              }}
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-dark dark:text-white"
             >
               <option value="ALL">Semua Genre</option>
               {allGenres.map((g) => (
                 <option key={g} value={g}>{g}</option>
               ))}
+            </select>
+
+            <select
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as "latest" | "title");
+                resetToFirstPage();
+              }}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-brand-500 dark:border-surface-border dark:bg-surface-dark dark:text-white"
+            >
+              <option value="latest">Urut: Terbaru</option>
+              <option value="title">Urut: Judul (A–Z)</option>
             </select>
 
             {hasActiveFilters && (
@@ -177,39 +225,54 @@ export default function ComicsDirectoryPage() {
         </div>
       </div>
 
-      <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
-        Menampilkan <strong>{filtered.length}</strong> judul komik
-        {includedTypes.length > 0 && ` • Include: ${includedTypes.join(", ")}`}
-        {excludedTypes.length > 0 && ` • Exclude: ${excludedTypes.join(", ")}`}
-      </p>
+      <div ref={listTopRef} className="mb-4 scroll-mt-20">
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          {totalItems === 0 ? (
+            "Menampilkan 0 judul komik"
+          ) : (
+            <>
+              Menampilkan <strong>{startIdx + 1}–{endIdx}</strong> dari{" "}
+              <strong>{totalItems}</strong> judul komik
+            </>
+          )}
+          {includedTypes.length > 0 && ` • Include: ${includedTypes.join(", ")}`}
+          {excludedTypes.length > 0 && ` • Exclude: ${excludedTypes.join(", ")}`}
+        </p>
+      </div>
 
-      {filtered.length === 0 ? (
+      {pageItems.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 py-16 text-center text-sm text-slate-500 dark:border-surface-border dark:text-slate-400">
           Tidak ada komik yang sesuai dengan filter saat ini.
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-            {filtered.map((series) => (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            {pageItems.map((series) => (
               <SeriesCard key={series.id} series={series} />
             ))}
           </div>
 
-          {hasMore && (
-            <div className="mt-8 text-center">
-              <button
-                type="button"
-                onClick={handleLoadMore}
-                disabled={loadingMore}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60 dark:border-surface-border dark:bg-surface-card dark:text-white dark:hover:bg-slate-800"
-              >
-                {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
-                {loadingMore ? "Memuat..." : "Muat Lebih Banyak"}
-              </button>
-            </div>
-          )}
+          <Pagination
+            currentPage={currentPage}
+            totalPages={totalPages}
+            onPageChange={(p) => setPageInUrl(p, true)}
+          />
         </>
       )}
     </div>
+  );
+}
+
+export default function ComicsDirectoryPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-7xl px-4 py-16 text-center text-sm text-slate-400">
+          Memuat daftar komik...
+        </div>
+      }
+    >
+      <ComicsDirectoryContent />
+    </Suspense>
   );
 }

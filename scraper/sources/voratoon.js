@@ -6,6 +6,7 @@ import {
   formatHttpError,
   normalizeTitle,
   parseChapterNumber,
+  sleep,
   slugify,
   withRetry,
 } from "../utils.js";
@@ -15,7 +16,7 @@ import {
 } from "../helper/voratoon-origin-helper.js";
 import { runScraplingWorker } from "../helper/scrapling-bridge.js";
 
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.VORATOON_MAX_CHAPTERS || 10);
+const REQUEST_DELAY_MS = Number(process.env.VORATOON_DELAY_MS || 200);
 
 function inferType(text = "") {
   const low = String(text).toLowerCase();
@@ -33,7 +34,7 @@ function shouldFallbackToScrapling(err) {
  * Parse daftar seri langsung dari HTML halaman utama https://voratoon.co/
  * (mencakup bagian Populer Hari Ini, Update, New Series, dan Completed Series).
  */
-function parseVoratoonListHtml(html, baseUrl, limitSeries) {
+function parseVoratoonListHtml(html, baseUrl) {
   const $ = cheerio.load(html);
   const seenUrls = new Set();
   const entries = [];
@@ -42,7 +43,6 @@ function parseVoratoonListHtml(html, baseUrl, limitSeries) {
     ".listupd .bsx, .bs, .uta, .series-card, .manga-card, article, a[href*='/series/'], a[href*='/manga/'], a[href*='/komik/']";
 
   $(cardSelectors).each((_, el) => {
-    if (entries.length >= limitSeries) return false;
     const node = $(el);
     const linkEl = node.is("a") ? node : node.find("a").first();
     const href = linkEl.attr("href") || "";
@@ -172,7 +172,7 @@ async function fetchVoratoonChapterImages(client, baseUrl, chapterUrl) {
   }
 }
 
-export async function fetchVoratoonLatest(limitSeries = 5) {
+export async function fetchVoratoonLatest() {
   const baseUrl = (await resolveVoratoonOrigin(false)) || VORATOON_SITE_BASE;
   const listUrl = `${baseUrl}/`;
   const client = createHttpClient({
@@ -200,14 +200,14 @@ export async function fetchVoratoonLatest(limitSeries = 5) {
       });
     }
 
-    seriesEntries = parseVoratoonListHtml(html, baseUrl, limitSeries);
+    seriesEntries = parseVoratoonListHtml(html, baseUrl);
   } catch (err) {
     if (shouldFallbackToScrapling(err)) {
       usedScrapling = true;
       const py = await runScraplingWorker({ source: "voratoon", mode: "list", url: listUrl });
       httpStatus = py.status;
       finalUrl = py.finalUrl || listUrl;
-      seriesEntries = (py.items || []).slice(0, limitSeries);
+      seriesEntries = py.items || [];
     } else {
       throw err;
     }
@@ -222,7 +222,8 @@ export async function fetchVoratoonLatest(limitSeries = 5) {
   });
 
   const results = [];
-  for (const entry of seriesEntries) {
+  for (let sIdx = 0; sIdx < seriesEntries.length; sIdx++) {
+    const entry = seriesEntries[sIdx];
     try {
       const detail = await fetchVoratoonDetail(client, baseUrl, entry.url);
       if (detail.usedScrapling) usedScrapling = true;
@@ -230,9 +231,13 @@ export async function fetchVoratoonLatest(limitSeries = 5) {
       if (!title) continue;
 
       const coverUrl = detail.coverUrl || entry.coverUrl || "";
-      const picked = (detail.chapters || []).slice(0, MAX_CHAPTERS_PER_SERIES);
+      const allChapters = detail.chapters || [];
+      logger.info(
+        "Voratoon",
+        `[${sIdx + 1}/${seriesEntries.length}] "${title}" — ${allChapters.length} chapter.`
+      );
 
-      for (const ch of picked) {
+      for (const ch of allChapters) {
         const images = await fetchVoratoonChapterImages(client, baseUrl, ch.chapterUrl);
         results.push({
           source: "voratoon",
@@ -256,6 +261,7 @@ export async function fetchVoratoonLatest(limitSeries = 5) {
           sourceUrl: ch.chapterUrl,
           images,
         });
+        if (REQUEST_DELAY_MS > 0) await sleep(REQUEST_DELAY_MS);
       }
     } catch (err) {
       logger.warn("Voratoon", `Lewati seri ${entry.url}: ${formatHttpError(err)}`);

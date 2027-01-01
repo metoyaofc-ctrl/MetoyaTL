@@ -3,6 +3,9 @@ import {
   createHttpClient,
   formatHttpError,
   normalizeTitle,
+  normalizeNovelBaseTitle,
+  stripNovelSuffixes,
+  extractVolumeInfo,
   parseChapterNumber,
   sleep,
   slugify,
@@ -283,6 +286,16 @@ export async function fetchBloggerMetoyaLatest() {
     if (type === "Manga") mangaCount++;
     else novelCount++;
 
+    // Untuk Novel: gabungkan semua volume (V1, V2, Volume X) & chapter ke 1 dokumen induk per judul
+    const volInfo =
+      type === "Novel"
+        ? extractVolumeInfo(`${postTitle} ${parsed.seriesTitle}`)
+        : { volumeNumber: 0, volumeTitle: "Tanpa Volume" };
+    const canonicalTitle =
+      type === "Novel" ? stripNovelSuffixes(parsed.seriesTitle) : parsed.seriesTitle;
+    const canonicalNorm =
+      type === "Novel" ? normalizeNovelBaseTitle(canonicalTitle) : normSeries;
+
     const publishedAt = entry.published?.$t || entry.updated?.$t || new Date().toISOString();
     const alternateLink = Array.isArray(entry.link)
       ? entry.link.find((l) => l.rel === "alternate")?.href || ""
@@ -291,10 +304,10 @@ export async function fetchBloggerMetoyaLatest() {
     results.push({
       source: "blogger",
       sourceName: "Metoya Blog",
-      slug: slugify(parsed.seriesTitle),
-      title: parsed.seriesTitle,
-      normalizedTitle: normSeries,
-      altTitles: [],
+      slug: slugify(canonicalTitle),
+      title: canonicalTitle,
+      normalizedTitle: canonicalNorm,
+      altTitles: canonicalTitle !== parsed.seriesTitle ? [parsed.seriesTitle] : [],
       type,
       language,
       // Flag agar dokumen Blogger lama di Firestore selalu diperbarui type/language/format-nya
@@ -306,10 +319,12 @@ export async function fetchBloggerMetoyaLatest() {
         .slice(0, 6),
       synopsis:
         type === "Novel"
-          ? `${parsed.seriesTitle} — terjemahan ${language === "ENG" ? "Bahasa Inggris" : "Bahasa Indonesia"} di MetoyaTL.`
-          : `${parsed.seriesTitle} — komik terjemahan ${language === "ENG" ? "Bahasa Inggris" : "Bahasa Indonesia"} di MetoyaTL.`,
+          ? `${canonicalTitle} — terjemahan ${language === "ENG" ? "Bahasa Inggris" : "Bahasa Indonesia"} di MetoyaTL.`
+          : `${canonicalTitle} — komik terjemahan ${language === "ENG" ? "Bahasa Inggris" : "Bahasa Indonesia"} di MetoyaTL.`,
       cover: coverUrl,
       coverUrl,
+      volumeNumber: volInfo.volumeNumber,
+      volumeTitle: volInfo.volumeTitle,
       chapterNumber: parsed.chapterNumber,
       chapterTitle: parsed.chapterTitle,
       releasedAt: publishedAt,

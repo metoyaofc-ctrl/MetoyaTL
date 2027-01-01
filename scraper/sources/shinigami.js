@@ -5,6 +5,7 @@ import {
   formatHttpError,
   normalizeTitle,
   parseChapterNumber,
+  sleep,
   slugify,
   withRetry,
 } from "../utils.js";
@@ -12,7 +13,7 @@ import { runScraplingWorker } from "../helper/scrapling-bridge.js";
 import { logger } from "../logger.js";
 
 const BASE_URL = (process.env.SHINIGAMI_BASE_URL || "https://s2.shinigami.mx").replace(/\/+$/, "");
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.SHINIGAMI_MAX_CHAPTERS || 10);
+const REQUEST_DELAY_MS = Number(process.env.SHINIGAMI_DELAY_MS || 200);
 
 function makeClient() {
   return createHttpClient({
@@ -125,7 +126,7 @@ async function fetchShinigamiDetail(client, seriesUrl) {
   }
 }
 
-export async function fetchShinigamiLatest(limitSeries = 3) {
+export async function fetchShinigamiLatest() {
   const client = makeClient();
   let usedScrapling = false;
   let httpStatus = null;
@@ -150,7 +151,6 @@ export async function fetchShinigamiLatest(limitSeries = 3) {
     }
 
     cards.each((_, el) => {
-      if (seriesEntries.length >= limitSeries) return false;
       const node = $(el);
       const href = (node.is("a") ? node.attr("href") : node.find("a").first().attr("href")) || "";
       if (!href || href.includes("/chapter/")) return;
@@ -167,7 +167,7 @@ export async function fetchShinigamiLatest(limitSeries = 3) {
       });
       httpStatus = py.status;
       finalUrl = py.finalUrl || BASE_URL;
-      seriesEntries = (py.items || []).slice(0, limitSeries);
+      seriesEntries = py.items || [];
     } else {
       throw err;
     }
@@ -182,21 +182,27 @@ export async function fetchShinigamiLatest(limitSeries = 3) {
   });
 
   const results = [];
-  for (const entry of seriesEntries) {
+  for (let sIdx = 0; sIdx < seriesEntries.length; sIdx++) {
+    const entry = seriesEntries[sIdx];
     try {
       const detail = await fetchShinigamiDetail(client, entry.url);
       if (detail.usedScrapling) usedScrapling = true;
-      if (!detail.title) continue;
+      const title = detail.title || entry.title;
+      if (!title) continue;
 
-      const picked = (detail.chapters || []).slice(0, MAX_CHAPTERS_PER_SERIES);
-      for (const ch of picked) {
+      const allChapters = detail.chapters || [];
+      logger.info(
+        "Shinigami",
+        `[${sIdx + 1}/${seriesEntries.length}] "${title}" — ${allChapters.length} chapter.`
+      );
+      for (const ch of allChapters) {
         const images = await fetchShinigamiChapterImages(client, ch.chapterUrl);
         results.push({
           source: "shinigami",
           sourceName: "Shinigami",
-          slug: slugify(detail.title),
-          title: detail.title,
-          normalizedTitle: normalizeTitle(detail.title),
+          slug: slugify(title),
+          title,
+          normalizedTitle: normalizeTitle(title),
           altTitles: detail.altTitles || [],
           type: "Manhwa",
           status: "Ongoing",
@@ -210,6 +216,7 @@ export async function fetchShinigamiLatest(limitSeries = 3) {
           sourceUrl: ch.chapterUrl,
           images,
         });
+        if (REQUEST_DELAY_MS > 0) await sleep(REQUEST_DELAY_MS);
       }
     } catch (err) {
       logger.warn("Shinigami", `Lewati seri ${entry.url}: ${formatHttpError(err)}`);

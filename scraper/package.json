@@ -7,7 +7,8 @@
     "scrape": "node index.js",
     "scrape:cron": "node index.js --cron",
     "scrape:local": "node local-scrape.js",
-    "cleanup:non-id": "node cleanup-non-id.js"
+    "cleanup:non-id": "node cleanup-non-id.js",
+    "migrate:novels": "node migrate-novels.js"
   },
   "dependencies": {
     "axios": "^1.8.2",

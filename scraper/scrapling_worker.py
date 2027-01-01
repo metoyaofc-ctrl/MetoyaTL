@@ -79,7 +79,8 @@ def fetch_page(url, proxy_url=None):
     # (lewati StealthyFetcher bila cloudflareDetected=False dan SCRAPER_PROXY_HOST kosong)
     has_proxy_host = bool(os.environ.get("SCRAPER_PROXY_HOST", "").strip())
     cf_detected = is_cloudflare_challenge(status, html)
-    should_use_stealth = cf_detected or (not html and has_proxy_host)
+    is_spa_shell = bool(html) and len(html) < 5000 and ('id="root"' in html or "id='root'" in html)
+    should_use_stealth = cf_detected or is_spa_shell or (not html and has_proxy_host)
 
     if should_use_stealth:
         used_stealth = True
@@ -89,6 +90,9 @@ def fetch_page(url, proxy_url=None):
             "headless": True,
             "solve_cloudflare": True,
         }
+        if is_spa_shell:
+            fetch_kwargs["network_idle"] = True
+            fetch_kwargs["wait"] = 2500
         if proxy_url:
             fetch_kwargs["proxy"] = proxy_url
 
@@ -179,13 +183,46 @@ def extract_json_payload(source, mode, base_url, fetch_result):
             result["reason"] = "Tidak ada URL gambar chapter cocok dengan selector"
         return result
 
+    if source == "shinigami" and mode == "detail":
+        _m = re.search(r"/series/([0-9a-fA-F-]{8,})", base_url)
+        if _m:
+            try:
+                from scrapling.fetchers import FetcherSession as _FetcherSession
+                _mid = _m.group(1)
+                _api = "https://" + "api." + "shinigami.io/v1"
+                _origin = "https://" + "s2." + "shinigami.mx"
+                with _FetcherSession(impersonate="chrome") as _s:
+                    _r = _s.get(
+                        f"{_api}/chapter/{_mid}/list?page=1&page_size=25&sort_by=chapter_number&sort_order=desc",
+                        headers={"Origin": _origin, "Referer": _origin + "/"},
+                    )
+                    _raw = getattr(_r, "body", b"")
+                    _txt = _raw.decode("utf-8", errors="replace") if isinstance(_raw, bytes) else str(_raw or "")
+                    _data = json.loads(_txt).get("data") or []
+                    _chapters = []
+                    for _c in _data:
+                        _cid = _c.get("chapter_id") or _c.get("id") or ""
+                        _cnum = _c.get("chapter_number")
+                        if not _cid or _cnum is None:
+                            continue
+                        _chapters.append({
+                            "title": f"Chapter {_cnum}",
+                            "chapter": str(_cnum),
+                            "url": f"{_origin}/chapter/{_cid}",
+                            "publishedAt": _c.get("release_date") or _c.get("created_at") or "",
+                        })
+                    result["detail"] = {"chapters": _chapters, "synopsis": "", "genres": []}
+                    return result
+            except Exception as _exc:
+                print(f"[scrapling_worker] shinigami detail gagal: {_exc}", file=sys.stderr)
+
     if mode == "detail":
         title = clean_text(
             doc.css_first("h1, .post-title h1, .entry-title").text
             if doc.css_first("h1, .post-title h1, .entry-title")
             else ""
         )
-        cover_el = doc.css_first(".ims img, .summary_image img, .thumb img, img[src*='cdn.ikiru.app']")
+        cover_el = doc.css_first(".ims img, .summary_image img, .thumb img, img[src*='cdn.ikiru.app'], img[src*='cvr.voratoon.me/prod/series/']")
         cover = ""
         if cover_el:
             raw_cover = (
@@ -210,6 +247,42 @@ def extract_json_payload(source, mode, base_url, fetch_result):
             g = clean_text(el.text)
             if g and g not in genres:
                 genres.append(g)
+
+        chapters = []
+        seen = set()
+
+        if source == "voratoon":
+            for link_el in doc.css(".chapters-section a[href*='/chapter/'], a[href*='/chapter/']"):
+                href = (link_el.attrib.get("href") or "").strip()
+                if not href or "/chapter/" not in href:
+                    continue
+                full_ch_url = urljoin(base_url, href)
+                raw_label = clean_text(link_el.text or "")
+                m_num = re.search(r"/chapter/(\d+(?:\.\d+)?)", href, re.I)
+                ch_num = parse_chapter_num(raw_label)
+                if ch_num is None and m_num:
+                    ch_num = parse_chapter_num(m_num.group(1))
+                if ch_num is None or ch_num in seen:
+                    continue
+                seen.add(ch_num)
+                ch_title = raw_label if raw_label else f"Chapter {m_num.group(1) if m_num else ch_num}"
+                chapters.append(
+                    {
+                        "chapterNumber": ch_num,
+                        "chapterTitle": ch_title,
+                        "url": full_ch_url,
+                    }
+                )
+            if chapters:
+                chapters.sort(key=lambda x: x["chapterNumber"], reverse=True)
+                result["detail"] = {
+                    "title": title,
+                    "coverUrl": urljoin(base_url, cover) if cover else "",
+                    "synopsis": synopsis,
+                    "genres": genres,
+                    "chapters": chapters,
+                }
+                return result
 
         chapters = []
         seen = set()
@@ -303,7 +376,7 @@ def extract_json_payload(source, mode, base_url, fetch_result):
             )
     else:
         cards = doc.css(
-            ".bge, .page-item-detail, .listupd .bsx, .bs, .uta, article, a[href*='/manga/']"
+            ".bge, .page-item-detail, .listupd .bsx, .bs, .uta, article, a[href*='/manga/'], a[href*='/series/']"
         )
         for card in cards:
             link_el = card if card.tag == "a" else (card.css_first(".kan a") or card.css_first("a"))
@@ -322,6 +395,7 @@ def extract_json_payload(source, mode, base_url, fetch_result):
                 (title_el.text if title_el else "")
                 or link_el.attrib.get("title")
                 or (card.text if card.tag == "a" else "")
+                or re.sub(r'^cover\s+', '', (card.css_first('img').attrib.get('alt', '') if card.css_first('img') else ''), flags=re.I)
                 or ""
             )
             if not title or len(title) < 2:
@@ -357,11 +431,65 @@ def extract_json_payload(source, mode, base_url, fetch_result):
                 item_obj["type"] = raw_type
             items.append(item_obj)
 
+    if source == "shinigami" and not items:
+        try:
+            api_base = "https://" + "api." + "shinigami.io/v1"
+            sg_origin = "https://" + "s2." + "shinigami.mx"
+            from scrapling.fetchers import FetcherSession as _FetcherSession
+            with _FetcherSession(impersonate="chrome") as _s:
+                _r = _s.get(
+                    f"{api_base}/manga/list",
+                    headers={"Origin": sg_origin, "Referer": sg_origin + "/"},
+                )
+                _raw_body = getattr(_r, "body", b"")
+                _text = (
+                    _raw_body.decode("utf-8", errors="replace")
+                    if isinstance(_raw_body, bytes)
+                    else str(_raw_body or "")
+                ).strip()
+                _payload = json.loads(_text)
+                for _row in _payload.get("data") or []:
+                    _mid = (_row.get("manga_id") or "").strip()
+                    _title = clean_text(_row.get("title") or "")
+                    if not _mid or not _title:
+                        continue
+                    _cover = (
+                        _row.get("cover_portrait_url")
+                        or _row.get("cover_image_url")
+                        or ""
+                    ).strip()
+                    _fmts = (_row.get("taxonomy") or {}).get("Format") or []
+                    _fmt = (_fmts[0].get("name") if _fmts else None) or "Manga"
+                    _latest = _row.get("latest_chapter_number")
+                    _obj = {
+                        "title": _title,
+                        "url": f"{sg_origin}/series/{_mid}",
+                        "coverUrl": _cover,
+                        "type": _fmt,
+                    }
+                    if _latest is not None:
+                        _obj["chapterText"] = f"Chapter {_latest}"
+                    items.append(_obj)
+        except Exception as _exc:
+            print(f"[scrapling_worker] shinigami API gagal: {_exc}", file=sys.stderr)
+
     result["items"] = items
     if not items:
         result["reason"] = "0 item cocok dengan selector daftar HTML"
     return result
 
+
+from scrapling.parser import Selector
+if not hasattr(Selector, 'css_first'):
+    def _css_first(self, query, *args, **kwargs):
+        res = self.css(query, *args, **kwargs)
+        return res[0] if res else None
+    Selector.css_first = _css_first
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 def main():
     parser = argparse.ArgumentParser(description="MetoyaTL Scrapling worker")

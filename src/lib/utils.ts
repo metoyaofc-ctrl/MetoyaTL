@@ -13,16 +13,20 @@ export function formatRelativeTime(isoDate: string): string {
   return `${months} bln lalu`;
 }
 
+/**
+ * Badge tipe berkontras tinggi (latar gelap semi-pekat + teks putih)
+ * agar tetap sangat jelas terbaca di atas cover berwarna putih atau terang.
+ */
 export function getTypeBadgeClasses(type: SeriesType): string {
   switch (type) {
     case "Manga":
-      return "bg-rose-500/15 text-rose-400 border-rose-500/30";
+      return "bg-slate-950/85 text-white border-white/15 ring-1 ring-inset ring-rose-400/50";
     case "Manhwa":
-      return "bg-indigo-500/15 text-indigo-400 border-indigo-500/30";
+      return "bg-slate-950/85 text-white border-white/15 ring-1 ring-inset ring-indigo-400/50";
     case "Manhua":
-      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+      return "bg-slate-950/85 text-white border-white/15 ring-1 ring-inset ring-amber-400/50";
     case "Novel":
-      return "bg-teal-500/15 text-teal-400 border-teal-500/30";
+      return "bg-slate-950/85 text-white border-white/15 ring-1 ring-inset ring-teal-400/50";
   }
 }
 

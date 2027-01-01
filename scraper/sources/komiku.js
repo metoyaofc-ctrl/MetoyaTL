@@ -5,6 +5,7 @@ import {
   formatHttpError,
   normalizeTitle,
   parseChapterNumber,
+  sleep,
   slugify,
   withRetry,
 } from "../utils.js";
@@ -15,8 +16,7 @@ import { logger } from "../logger.js";
  * Domain aktif terbaru Komiku: https://komiku.to (menggantikan komiku.org)
  */
 const SITE_BASE = (process.env.KOMIKU_BASE_URL || "https://komiku.to").replace(/\/+$/, "");
-const MAX_SERIES_PER_RUN = Number(process.env.KOMIKU_MAX_SERIES || 25);
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.KOMIKU_MAX_CHAPTERS || 15);
+const REQUEST_DELAY_MS = Number(process.env.KOMIKU_DELAY_MS || 200);
 
 function makeClient() {
   return createHttpClient({
@@ -125,7 +125,7 @@ async function fetchKomikuSeriesDetail(client, seriesUrl) {
   }
 }
 
-export async function fetchKomikuLatest(limitSeries = MAX_SERIES_PER_RUN) {
+export async function fetchKomikuLatest() {
   const client = makeClient();
   const listUrl = `${SITE_BASE}/`;
   let usedScrapling = false;
@@ -141,10 +141,9 @@ export async function fetchKomikuLatest(limitSeries = MAX_SERIES_PER_RUN) {
     const $ = cheerio.load(html);
     const pageTitle = $("title").text().trim();
 
-    // Ekstrak tiap item komik dari elemen induk yang memiliki heading h3
+    // Ekstrak seluruh item komik dari elemen induk yang memiliki heading h3
     const seen = new Set();
     $("h3").each((_, h3El) => {
-      if (seriesEntries.length >= limitSeries) return false;
       const h3 = $(h3El);
       const title = h3.text().replace(/\s+/g, " ").trim();
       if (!title || title.length < 2) return;
@@ -204,7 +203,7 @@ export async function fetchKomikuLatest(limitSeries = MAX_SERIES_PER_RUN) {
       const py = await runScraplingWorker({ source: "komiku", mode: "list", url: listUrl });
       httpStatus = py.status;
       finalUrl = py.finalUrl || listUrl;
-      seriesEntries = (py.items || []).slice(0, limitSeries);
+      seriesEntries = py.items || [];
     } else {
       throw err;
     }
@@ -219,14 +218,19 @@ export async function fetchKomikuLatest(limitSeries = MAX_SERIES_PER_RUN) {
   });
 
   const results = [];
-  for (const entry of seriesEntries) {
+  for (let sIdx = 0; sIdx < seriesEntries.length; sIdx++) {
+    const entry = seriesEntries[sIdx];
     try {
       const detail = await fetchKomikuSeriesDetail(client, entry.url);
       if (detail.usedScrapling) usedScrapling = true;
       if (!detail.title) continue;
-      const picked = (detail.chapters || []).slice(-MAX_CHAPTERS_PER_SERIES);
+      const allChapters = detail.chapters || [];
+      logger.info(
+        "Komiku",
+        `[${sIdx + 1}/${seriesEntries.length}] "${detail.title}" — ${allChapters.length} chapter.`
+      );
 
-      for (const ch of picked) {
+      for (const ch of allChapters) {
         const images = await fetchKomikuChapterImages(client, ch.chapterUrl);
         results.push({
           source: "komiku",
@@ -235,7 +239,7 @@ export async function fetchKomikuLatest(limitSeries = MAX_SERIES_PER_RUN) {
           title: detail.title,
           normalizedTitle: normalizeTitle(detail.title),
           altTitles: [],
-          type: "Manga",
+          type: entry.type || "Manga",
           status: "Ongoing",
           genres: detail.genres || [],
           synopsis: detail.synopsis || "",
@@ -247,6 +251,7 @@ export async function fetchKomikuLatest(limitSeries = MAX_SERIES_PER_RUN) {
           sourceUrl: ch.chapterUrl,
           images,
         });
+        if (REQUEST_DELAY_MS > 0) await sleep(REQUEST_DELAY_MS);
       }
     } catch (err) {
       logger.warn("Komiku", `Lewati judul ${entry.url}: ${formatHttpError(err)}`);

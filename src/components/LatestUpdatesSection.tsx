@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Loader2 } from "lucide-react";
-import { DEFAULT_CATALOG_PAGE_SIZE, fetchAllSeries, isNovelSeries } from "@/lib/catalog";
+import { ArrowRight } from "lucide-react";
+import { FULL_CATALOG_FETCH_LIMIT, fetchAllSeries, isNovelSeries } from "@/lib/catalog";
 import { SeriesCard } from "@/components/SeriesCard";
 import type { Series } from "@/types";
 
@@ -16,18 +16,13 @@ export function LatestUpdatesSection({ initialItems }: LatestUpdatesSectionProps
   const [source, setSource] = useState<"firestore" | "mock">("mock");
   const [typeTab, setTypeTab] = useState<"all" | "comic" | "novel">("all");
   const [langFilter, setLangFilter] = useState<"ALL" | "INA" | "ENG">("ALL");
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     let active = true;
-    fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE).then((res) => {
+    fetchAllSeries(FULL_CATALOG_FETCH_LIMIT).then((res) => {
       if (active) {
         setItems(res.items);
         setSource(res.source);
-        setNextCursor(res.nextCursor);
-        setHasMore(res.hasMore);
       }
     });
     return () => {
@@ -35,31 +30,15 @@ export function LatestUpdatesSection({ initialItems }: LatestUpdatesSectionProps
     };
   }, []);
 
-  const handleLoadMore = async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const res = await fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE, {
-        after: nextCursor,
-      });
-      setItems((prev) => {
-        const seen = new Set(prev.map((s) => s.id));
-        return [...prev, ...res.items.filter((s) => !seen.has(s.id))];
-      });
-      setNextCursor(res.nextCursor);
-      setHasMore(res.hasMore);
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
-  const visibleItems = items.filter((s) => {
-    const novel = isNovelSeries(s);
-    if (typeTab === "comic" && novel) return false;
-    if (typeTab === "novel" && !novel) return false;
-    if (langFilter !== "ALL" && (s.language || "INA").toUpperCase() !== langFilter) return false;
-    return true;
-  });
+  const visibleItems = items
+    .filter((s) => {
+      const novel = isNovelSeries(s);
+      if (typeTab === "comic" && novel) return false;
+      if (typeTab === "novel" && !novel) return false;
+      if (langFilter !== "ALL" && (s.language || "INA").toUpperCase() !== langFilter) return false;
+      return true;
+    })
+    .slice(0, 24);
 
   return (
     <section>
@@ -120,25 +99,11 @@ export function LatestUpdatesSection({ initialItems }: LatestUpdatesSectionProps
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
         {visibleItems.map((series) => (
           <SeriesCard key={series.id} series={series} />
         ))}
       </div>
-
-      {hasMore && (
-        <div className="mt-8 text-center">
-          <button
-            type="button"
-            onClick={handleLoadMore}
-            disabled={loadingMore}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60 dark:border-surface-border dark:bg-surface-card dark:text-white dark:hover:bg-slate-800"
-          >
-            {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
-            {loadingMore ? "Memuat..." : "Muat Lebih Banyak"}
-          </button>
-        </div>
-      )}
     </section>
   );
 }
