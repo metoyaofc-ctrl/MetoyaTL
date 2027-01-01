@@ -2,8 +2,12 @@ name: Auto-Update Chapter Scraper
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "0 */3 * * *"
   workflow_dispatch:
+
+concurrency:
+  group: scraper-main
+  cancel-in-progress: false
 
 jobs:
   scrape-updates:
@@ -51,7 +55,7 @@ jobs:
           SCRAPER_DRY_RUN: ${{ secrets.SCRAPER_DRY_RUN || 'true' }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           MANGADEX_PAGE_LIMIT: ${{ secrets.MANGADEX_PAGE_LIMIT || '100' }}
-          MANGADEX_PAGES_PER_RUN: ${{ secrets.MANGADEX_PAGES_PER_RUN || '5' }}
+          MANGADEX_PAGES_PER_RUN: ${{ secrets.MANGADEX_PAGES_PER_RUN || '1' }}
           ENABLE_BLOGGER: ${{ secrets.ENABLE_BLOGGER || 'true' }}
           BLOGGER_BASE_URL: ${{ secrets.BLOGGER_BASE_URL || 'https://metoya.blogspot.com' }}
           ENABLE_SHINIGAMI: ${{ secrets.ENABLE_SHINIGAMI || 'true' }}
