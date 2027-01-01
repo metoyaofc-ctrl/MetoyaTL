@@ -19,7 +19,24 @@ import { logger } from "../logger.js";
  * - Fallback otomatis ke Scrapling (`--source themanga`) bila terkena 403/Cloudflare
  */
 const BASE_URL = (process.env.THEMANGA_BASE_URL || "https://themanga.site").replace(/\/+$/, "");
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.THEMANGA_MAX_CHAPTERS || 10);
+const MAX_SERIES_PER_RUN = Number(process.env.THEMANGA_MAX_SERIES || 25);
+const MAX_CHAPTERS_PER_SERIES = Number(process.env.THEMANGA_MAX_CHAPTERS || 15);
+
+/**
+ * Bersihkan judul TheManga agar deduplikasi lintas sumber akurat:
+ * hapus awalan "Baca " (case-insensitive) dan akhiran " Bahasa Indonesia",
+ * " - The Manga", atau " | The Manga".
+ */
+function cleanTheMangaTitle(raw = "") {
+  return String(raw || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^baca\s+/i, "")
+    .replace(/\s*(?:[-–|]\s*the\s+manga)\s*$/i, "")
+    .replace(/\s+bahasa\s+indonesia\s*$/i, "")
+    .replace(/\s*(?:[-–|]\s*the\s+manga)\s*$/i, "")
+    .trim();
+}
 
 function makeClient() {
   return createHttpClient({
@@ -94,12 +111,12 @@ async function fetchTheMangaDetail(client, seriesUrl, fallbackEntry = {}) {
     }
 
     const ogTitle = $('meta[property="og:title"]').attr("content") || "";
-    const title = (
+    const rawTitle =
       $("h1").first().text().trim() ||
-      ogTitle.replace(/\s*[-–|]\s*The Manga.*$/i, "").trim() ||
+      ogTitle ||
       fallbackEntry.title ||
-      ""
-    ).trim();
+      "";
+    const title = cleanTheMangaTitle(rawTitle);
 
     const coverUrl = (
       $('meta[property="og:image"]').attr("content") ||
@@ -157,7 +174,7 @@ async function fetchTheMangaDetail(client, seriesUrl, fallbackEntry = {}) {
   }
 }
 
-export async function fetchTheMangaLatest(limitSeries = 5) {
+export async function fetchTheMangaLatest(limitSeries = MAX_SERIES_PER_RUN) {
   const client = makeClient();
   const listUrl = `${BASE_URL}/`;
   let usedScrapling = false;
@@ -230,7 +247,7 @@ export async function fetchTheMangaLatest(limitSeries = 5) {
       if (detail.usedScrapling) usedScrapling = true;
       if (!detail.title) continue;
 
-      const picked = (detail.chapters || []).slice(0, MAX_CHAPTERS_PER_SERIES);
+      const picked = (detail.chapters || []).slice(-MAX_CHAPTERS_PER_SERIES);
       for (const ch of picked) {
         const images = await fetchTheMangaChapterImages(client, ch.chapterUrl);
         results.push({

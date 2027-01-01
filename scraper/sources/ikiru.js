@@ -18,8 +18,9 @@ import { logger } from "../logger.js";
  *   sehingga URL cover WAJIB disimpan utuh beserta query string dan selalu disegarkan (`refreshCover: true`).
  * - Fallback otomatis ke `scrapling_worker.py --source ikiru` jika terkena 403/Cloudflare.
  */
-const BASE_URL = (process.env.IKIRU_BASE_URL || "https://ikiru.ws").replace(/\/+$/, "");
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.IKIRU_MAX_CHAPTERS || 10);
+const BASE_URL = (process.env.IKIRU_BASE_URL || "https://v1.ikiru.ws").replace(/\/+$/, "");
+const MAX_SERIES_PER_RUN = Number(process.env.IKIRU_MAX_SERIES || 25);
+const MAX_CHAPTERS_PER_SERIES = Number(process.env.IKIRU_MAX_CHAPTERS || 20);
 
 function makeClient() {
   return createHttpClient({
@@ -246,7 +247,7 @@ async function fetchIkiruChapterContent(client, chapterUrl, isNovel) {
   }
 }
 
-export async function fetchIkiruLatest(limitSeries = 5) {
+export async function fetchIkiruLatest(limitSeries = MAX_SERIES_PER_RUN) {
   const client = makeClient();
   const listUrl = `${BASE_URL}/`;
   let usedScrapling = false;
@@ -302,7 +303,7 @@ export async function fetchIkiruLatest(limitSeries = 5) {
       if (!detail.title) continue;
 
       const isNovel = detail.type === "Novel";
-      const picked = (detail.chapters || []).slice(0, MAX_CHAPTERS_PER_SERIES);
+      const picked = (detail.chapters || []).slice(-MAX_CHAPTERS_PER_SERIES);
 
       for (const ch of picked) {
         const chContent = await fetchIkiruChapterContent(client, ch.chapterUrl, isNovel);

@@ -15,7 +15,8 @@ import { logger } from "../logger.js";
  * Domain aktif terbaru Komiku: https://komiku.to (menggantikan komiku.org)
  */
 const SITE_BASE = (process.env.KOMIKU_BASE_URL || "https://komiku.to").replace(/\/+$/, "");
-const MAX_CHAPTERS_PER_SERIES = Number(process.env.KOMIKU_MAX_CHAPTERS || 10);
+const MAX_SERIES_PER_RUN = Number(process.env.KOMIKU_MAX_SERIES || 25);
+const MAX_CHAPTERS_PER_SERIES = Number(process.env.KOMIKU_MAX_CHAPTERS || 15);
 
 function makeClient() {
   return createHttpClient({
@@ -74,7 +75,7 @@ async function fetchKomikuSeriesDetail(client, seriesUrl) {
       return { ...(py.detail || {}), usedScrapling: true };
     }
 
-    const title = $("h1").first().text().trim();
+    const title = $("h1").first().text().trim().replace(/^komik\s+/i, "").trim();
     const coverUrl = (
       $(".ims img, .thumb img").first().attr("data-src") ||
       $(".ims img, .thumb img").first().attr("src") ||
@@ -89,21 +90,29 @@ async function fetchKomikuSeriesDetail(client, seriesUrl) {
 
     const chapters = [];
     const seen = new Set();
-    $("#Daftar_Chapter tr, #chapterlist li, .eplister li").each((_, el) => {
-      const textEl = $(el).find(".judulseries").first();
-      const linkEl = $(el).find("a").first();
-      const href = linkEl.attr("href") || "";
-      const chapterText = (textEl.text() || linkEl.text() || "").trim();
-      if (!href || !chapterText || chapterText.includes("Nomor Chapter")) return;
-      const chapterNumber = parseChapterNumber(chapterText);
-      if (chapterNumber === null || seen.has(chapterNumber)) return;
-      seen.add(chapterNumber);
-      chapters.push({
-        chapterNumber,
-        chapterTitle: chapterText,
-        chapterUrl: href.startsWith("http") ? href : new URL(href, SITE_BASE).toString(),
-      });
-    });
+    // Selector aktual halaman detail https://komiku.to/manga/<slug>: `.chapter-row a[href]`
+    $(".chapter-row a[href], #Daftar_Chapter tr a[href], #chapterlist li a[href], .eplister li a[href], a[href*='-chapter-']").each(
+      (_, el) => {
+        const linkEl = $(el);
+        const href = linkEl.attr("href") || "";
+        const rawText = linkEl.text().replace(/\s+/g, " ").trim();
+        if (!href || !rawText || rawText.includes("Nomor Chapter")) return;
+        const chMatch = rawText.match(/(?:ch\.?|chapter)\s*\d+(?:\.\d+)?/i);
+        const fromHref = href.match(/chapter[\-_](\d+(?:\.\d+)?)/i);
+        const chapterNumber = fromHref
+          ? Number(fromHref[1])
+          : parseChapterNumber(chMatch ? chMatch[0] : rawText);
+        if (chapterNumber === null || !Number.isFinite(chapterNumber) || seen.has(chapterNumber)) {
+          return;
+        }
+        seen.add(chapterNumber);
+        chapters.push({
+          chapterNumber,
+          chapterTitle: chMatch ? chMatch[0] : `Chapter ${chapterNumber}`,
+          chapterUrl: href.startsWith("http") ? href : new URL(href, SITE_BASE).toString(),
+        });
+      }
+    );
 
     chapters.sort((a, b) => a.chapterNumber - b.chapterNumber);
     return { title, coverUrl, synopsis, genres, chapters, usedScrapling: false };
@@ -116,7 +125,7 @@ async function fetchKomikuSeriesDetail(client, seriesUrl) {
   }
 }
 
-export async function fetchKomikuLatest(limitSeries = 3) {
+export async function fetchKomikuLatest(limitSeries = MAX_SERIES_PER_RUN) {
   const client = makeClient();
   const listUrl = `${SITE_BASE}/`;
   let usedScrapling = false;
@@ -215,7 +224,7 @@ export async function fetchKomikuLatest(limitSeries = 3) {
       const detail = await fetchKomikuSeriesDetail(client, entry.url);
       if (detail.usedScrapling) usedScrapling = true;
       if (!detail.title) continue;
-      const picked = (detail.chapters || []).slice(0, MAX_CHAPTERS_PER_SERIES);
+      const picked = (detail.chapters || []).slice(-MAX_CHAPTERS_PER_SERIES);
 
       for (const ch of picked) {
         const images = await fetchKomikuChapterImages(client, ch.chapterUrl);

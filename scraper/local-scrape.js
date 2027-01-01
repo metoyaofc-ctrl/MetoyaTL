@@ -43,7 +43,7 @@ if (isDryRun) {
 const SOURCES = [
   {
     name: "TheManga",
-    runner: () => fetchTheMangaLatest(Number(process.env.THEMANGA_MAX_SERIES || 5)),
+    runner: () => fetchTheMangaLatest(Number(process.env.THEMANGA_MAX_SERIES || 25)),
   },
   {
     name: "Voratoon",
@@ -55,11 +55,11 @@ const SOURCES = [
   },
   {
     name: "Komiku",
-    runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 5)),
+    runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 25)),
   },
   {
     name: "Ikiru",
-    runner: () => fetchIkiruLatest(Number(process.env.IKIRU_MAX_SERIES || 5)),
+    runner: () => fetchIkiruLatest(Number(process.env.IKIRU_MAX_SERIES || 25)),
   },
 ];
 
