@@ -6,6 +6,7 @@
   "scripts": {
     "scrape": "node index.js",
     "scrape:cron": "node index.js --cron",
+    "scrape:local": "node local-scrape.js",
     "cleanup:non-id": "node cleanup-non-id.js"
   },
   "dependencies": {

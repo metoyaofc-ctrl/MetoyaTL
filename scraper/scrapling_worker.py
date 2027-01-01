@@ -2,7 +2,7 @@
 """
 Scrapling companion worker untuk sumber non-MangaDex (komiku, voratoon, shinigami).
 Menerima argumen:
-  --source  komiku | voratoon | shinigami | themanga
+  --source  komiku | voratoon | shinigami | themanga | ikiru
   --mode    list | detail | pages
   --url     URL target
 
@@ -185,12 +185,17 @@ def extract_json_payload(source, mode, base_url, fetch_result):
             if doc.css_first("h1, .post-title h1, .entry-title")
             else ""
         )
-        cover_el = doc.css_first(".ims img, .summary_image img, .thumb img")
+        cover_el = doc.css_first(".ims img, .summary_image img, .thumb img, img[src*='cdn.ikiru.app']")
         cover = ""
         if cover_el:
-            cover = (
+            raw_cover = (
                 cover_el.attrib.get("data-src") or cover_el.attrib.get("src") or ""
-            ).split("?")[0].strip()
+            ).strip()
+            # Pertahankan query signature untuk URL bertanda tangan (cdn.ikiru.app / cvr.voratoon.me)
+            if "cdn.ikiru.app" in raw_cover or "cvr.voratoon.me" in raw_cover:
+                cover = raw_cover
+            else:
+                cover = raw_cover.split("?")[0].strip()
 
         synopsis = clean_text(
             " ".join(
@@ -324,17 +329,33 @@ def extract_json_payload(source, mode, base_url, fetch_result):
             img_el = card.css_first("img")
             cover = ""
             if img_el:
-                cover = (
+                raw_cover = (
                     img_el.attrib.get("data-src") or img_el.attrib.get("src") or ""
-                ).split("?")[0].strip()
+                ).strip()
+                if "cdn.ikiru.app" in raw_cover or "cvr.voratoon.me" in raw_cover:
+                    cover = raw_cover
+                else:
+                    cover = raw_cover.split("?")[0].strip()
 
-            items.append(
-                {
-                    "title": title,
-                    "url": full_url,
-                    "coverUrl": urljoin(base_url, cover) if cover else "",
-                }
-            )
+            ch_text = ""
+            raw_type = None
+            if source == "ikiru":
+                card_text = clean_text(card.text if card.tag != "a" else "")
+                m_ch = re.search(r"(?:ch\.?|chapter|bab)\s*\d+(?:\.\d+)?", card_text, re.I)
+                ch_text = m_ch.group(0) if m_ch else ""
+                if "/novel/" in full_url.lower() or re.search(r"\bbab\s*\d+", ch_text, re.I):
+                    raw_type = "Novel"
+
+            item_obj = {
+                "title": title,
+                "url": full_url,
+                "coverUrl": urljoin(base_url, cover) if cover else "",
+            }
+            if ch_text:
+                item_obj["chapterText"] = ch_text
+            if raw_type:
+                item_obj["type"] = raw_type
+            items.append(item_obj)
 
     result["items"] = items
     if not items:
@@ -345,7 +366,7 @@ def extract_json_payload(source, mode, base_url, fetch_result):
 def main():
     parser = argparse.ArgumentParser(description="MetoyaTL Scrapling worker")
     parser.add_argument(
-        "--source", required=True, choices=["komiku", "voratoon", "shinigami", "themanga"]
+        "--source", required=True, choices=["komiku", "voratoon", "shinigami", "themanga", "ikiru"]
     )
     parser.add_argument("--mode", required=True, choices=["list", "detail", "pages"])
     parser.add_argument("--url", required=True)

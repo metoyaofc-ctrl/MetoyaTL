@@ -23,6 +23,9 @@ const DEFAULT_ALLOWED = [
   "themanga.site",
   "cdn.themanga.site",
   "img.themanga.web.id",
+  "ikiru.ws",
+  "v1.ikiru.ws",
+  "cdn.ikiru.app",
 ];
 
 function getAllowedHosts(): string[] {

@@ -9,6 +9,7 @@ import { fetchTheMangaLatest } from "./sources/themanga.js";
 import { fetchShinigamiLatest } from "./sources/shinigami.js";
 import { fetchKomikuLatest } from "./sources/komiku.js";
 import { fetchVoratoonLatest } from "./sources/voratoon.js";
+import { fetchIkiruLatest } from "./sources/ikiru.js";
 
 const isGitHubActions = process.env.GITHUB_ACTIONS === "true";
 const hasProxy = Boolean(getOptionalProxyConfig());
@@ -61,6 +62,14 @@ const SOURCES = [
       ? "dilewati di GitHub Actions (tanpa proxy — hindari Turnstile timeout)"
       : "ENABLE_VORATOON diset false",
     runner: () => fetchVoratoonLatest(Number(process.env.VORATOON_MAX_SERIES || 3)),
+  },
+  {
+    name: "Ikiru",
+    enabled: !skipCfSourcesInGha && isSourceEnabled("ENABLE_IKIRU"),
+    reasonOff: skipCfSourcesInGha
+      ? "dilewati di GitHub Actions (tanpa proxy)"
+      : "ENABLE_IKIRU diset false",
+    runner: () => fetchIkiruLatest(Number(process.env.IKIRU_MAX_SERIES || 3)),
   },
 ];
 

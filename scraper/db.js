@@ -269,6 +269,8 @@ export async function upsertUpdates(items) {
       Boolean(sample.refreshCover) ||
       incomingCover.includes("cvr.voratoon.me") ||
       existingCover.includes("cvr.voratoon.me") ||
+      incomingCover.includes("cdn.ikiru.app") ||
+      existingCover.includes("cdn.ikiru.app") ||
       !existingCover;
 
     const bestCover =
