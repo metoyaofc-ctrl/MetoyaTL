@@ -185,6 +185,9 @@ export async function upsertUpdates(items) {
       if (item.mangadexChapterId) {
         chapterPayload.mangadexChapterId = item.mangadexChapterId;
       }
+      if (item.translatedLanguage) {
+        chapterPayload.translatedLanguage = item.translatedLanguage;
+      }
       if (Array.isArray(item.images) && item.images.length > 0) {
         chapterPayload.images = item.images;
       }

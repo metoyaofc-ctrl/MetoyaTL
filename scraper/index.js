@@ -13,11 +13,9 @@ const hasProxy = Boolean(getOptionalProxyConfig());
 
 function isSourceEnabled(envFlagName) {
   const raw = process.env[envFlagName]?.trim().toLowerCase();
-  if (raw === "true" || raw === "1") return true;
   if (raw === "false" || raw === "0") return false;
-  // Di GitHub Actions, sumber yang rawan 403 Cloudflare dinonaktifkan secara default
-  // kecuali env flag diaktifkan eksplisit atau proxy sudah diisi.
-  if (isGitHubActions) return hasProxy;
+  if (raw === "true" || raw === "1") return true;
+  // Default aktif baik di lokal maupun di GitHub Actions (dengan fallback Scrapling)
   return true;
 }
 

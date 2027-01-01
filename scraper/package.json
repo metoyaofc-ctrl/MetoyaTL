@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "scrape": "node index.js",
-    "scrape:cron": "node index.js --cron"
+    "scrape:cron": "node index.js --cron",
+    "cleanup:non-id": "node cleanup-non-id.js"
   },
   "dependencies": {
     "axios": "^1.8.2",

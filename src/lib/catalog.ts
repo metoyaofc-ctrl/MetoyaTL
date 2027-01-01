@@ -1,8 +1,19 @@
-import { collection, doc, getDoc, getDocs, limit, orderBy, query } from "firebase/firestore";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  startAfter,
+} from "firebase/firestore";
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import { MOCK_SERIES, getSeriesBySlug, getSortedLatestUpdates } from "@/lib/mock-data";
 import { generateCoverSvg } from "@/lib/covers";
 import type { ChapterSummary, Series, SeriesType } from "@/types";
+
+export const DEFAULT_CATALOG_PAGE_SIZE = 200;
 
 function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
   const title = typeof raw.title === "string" && raw.title.trim() ? raw.title : id;
@@ -67,27 +78,35 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
   };
 }
 
-/**
- * Mengambil seluruh katalog melalui `/api/series` (cached s-maxage=300 di Edge CDN Vercel)
- * agar hemat kuota Firestore. Fallback ke direct Firestore atau MOCK_SERIES bila gagal.
- */
-export async function fetchAllSeries(
-  maxItems = 60,
-  options: { skipApiCache?: boolean } = {}
-): Promise<{
+export interface CatalogPageResult {
   items: Series[];
   source: "firestore" | "mock";
-}> {
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+/**
+ * Mengambil katalog berpaginasi (default 200 item/halaman) melalui `/api/comics`
+ * (cached s-maxage=300 di Edge CDN Vercel) dengan fallback ke Firestore client SDK / MOCK_SERIES.
+ */
+export async function fetchAllSeries(
+  maxItems = DEFAULT_CATALOG_PAGE_SIZE,
+  options: { skipApiCache?: boolean; after?: string } = {}
+): Promise<CatalogPageResult> {
   if (typeof window !== "undefined" && !options.skipApiCache) {
     try {
-      const res = await fetch(`/api/series?limit=${maxItems}`);
+      const qs = new URLSearchParams({ limit: String(maxItems) });
+      if (options.after) qs.set("after", options.after);
+      const res = await fetch(`/api/comics?${qs.toString()}`);
       if (res.ok) {
-        const json = (await res.json()) as {
-          items?: Series[];
-          source?: "firestore" | "mock";
-        };
-        if (Array.isArray(json.items) && json.items.length > 0) {
-          return { items: json.items, source: json.source || "firestore" };
+        const json = (await res.json()) as Partial<CatalogPageResult>;
+        if (Array.isArray(json.items)) {
+          return {
+            items: json.items,
+            source: json.source || "firestore",
+            nextCursor: json.nextCursor ?? null,
+            hasMore: Boolean(json.hasMore),
+          };
         }
       }
     } catch {
@@ -96,25 +115,60 @@ export async function fetchAllSeries(
   }
 
   if (!isFirebaseConfigured || !db) {
-    return { items: getSortedLatestUpdates(), source: "mock" };
+    return {
+      items: getSortedLatestUpdates(),
+      source: "mock",
+      nextCursor: null,
+      hasMore: false,
+    };
   }
 
   try {
-    const snap = await getDocs(
-      query(collection(db, "series"), orderBy("updatedAt", "desc"), limit(maxItems))
+    let q = query(
+      collection(db, "series"),
+      orderBy("updatedAt", "desc"),
+      limit(maxItems + 1)
     );
 
-    if (snap.empty) {
-      return { items: getSortedLatestUpdates(), source: "mock" };
+    if (options.after) {
+      const afterSnap = await getDoc(doc(db, "series", options.after));
+      if (afterSnap.exists()) {
+        q = query(
+          collection(db, "series"),
+          orderBy("updatedAt", "desc"),
+          startAfter(afterSnap),
+          limit(maxItems + 1)
+        );
+      }
     }
 
-    const items = snap.docs.map((d) =>
+    const snap = await getDocs(q);
+
+    if (snap.empty && !options.after) {
+      return {
+        items: getSortedLatestUpdates(),
+        source: "mock",
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
+
+    const hasMore = snap.docs.length > maxItems;
+    const pageDocs = hasMore ? snap.docs.slice(0, maxItems) : snap.docs;
+    const items = pageDocs.map((d) =>
       normalizeSeriesDoc(d.id, d.data() as Record<string, unknown>)
     );
-    return { items, source: "firestore" };
+    const nextCursor = hasMore ? pageDocs[pageDocs.length - 1]?.id || null : null;
+
+    return { items, source: "firestore", nextCursor, hasMore };
   } catch (err) {
     console.warn("Fallback ke MOCK_SERIES karena gagal membaca Firestore:", err);
-    return { items: getSortedLatestUpdates(), source: "mock" };
+    return {
+      items: getSortedLatestUpdates(),
+      source: "mock",
+      nextCursor: null,
+      hasMore: false,
+    };
   }
 }
 

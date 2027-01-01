@@ -1,8 +1,12 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Filter, Check, X, RotateCcw, Search } from "lucide-react";
-import { fetchAllSeries, getGenresFromSeries } from "@/lib/catalog";
+import { Filter, Check, X, RotateCcw, Search, Loader2 } from "lucide-react";
+import {
+  DEFAULT_CATALOG_PAGE_SIZE,
+  fetchAllSeries,
+  getGenresFromSeries,
+} from "@/lib/catalog";
 import { getSeriesByType } from "@/lib/mock-data";
 import { SeriesCard } from "@/components/SeriesCard";
 import type { ComicType, FilterState, Series } from "@/types";
@@ -18,18 +22,42 @@ function nextFilterState(current: FilterState): FilterState {
 
 export default function ComicsDirectoryPage() {
   const [allComics, setAllComics] = useState<Series[]>(() => getSeriesByType(COMIC_TYPES));
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     let active = true;
-    fetchAllSeries(60).then(({ items }) => {
+    fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE).then((res) => {
       if (active) {
-        setAllComics(items.filter((s) => COMIC_TYPES.includes(s.type as ComicType)));
+        setAllComics(res.items.filter((s) => COMIC_TYPES.includes(s.type as ComicType)));
+        setNextCursor(res.nextCursor);
+        setHasMore(res.hasMore);
       }
     });
     return () => {
       active = false;
     };
   }, []);
+
+  const handleLoadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE, {
+        after: nextCursor,
+      });
+      const more = res.items.filter((s) => COMIC_TYPES.includes(s.type as ComicType));
+      setAllComics((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        return [...prev, ...more.filter((s) => !seen.has(s.id))];
+      });
+      setNextCursor(res.nextCursor);
+      setHasMore(res.hasMore);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const allGenres = useMemo(() => getGenresFromSeries(allComics), [allComics]);
   const [typeFilters, setTypeFilters] = useState<Record<ComicType, FilterState>>({
@@ -160,11 +188,27 @@ export default function ComicsDirectoryPage() {
           Tidak ada komik yang sesuai dengan filter saat ini.
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-          {filtered.map((series) => (
-            <SeriesCard key={series.id} series={series} />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+            {filtered.map((series) => (
+              <SeriesCard key={series.id} series={series} />
+            ))}
+          </div>
+
+          {hasMore && (
+            <div className="mt-8 text-center">
+              <button
+                type="button"
+                onClick={handleLoadMore}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60 dark:border-surface-border dark:bg-surface-card dark:text-white dark:hover:bg-slate-800"
+              >
+                {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
+                {loadingMore ? "Memuat..." : "Muat Lebih Banyak"}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

@@ -5,6 +5,7 @@ import {
   resolveVoratoonOrigin,
   voratoonGet,
 } from "../helper/voratoon-origin-helper.js";
+import { runScraplingWorker } from "../helper/scrapling-bridge.js";
 
 const MAX_CHAPTERS_PER_SERIES = Number(process.env.VORATOON_MAX_CHAPTERS || 10);
 
@@ -14,28 +15,61 @@ function chapterIndexOf(chapter) {
 
 export async function fetchVoratoonLatest(limitSeries = 3) {
   const listUrl = `${VORATOON_API}/series?preset=rilisan_terbaru&take=${Math.max(limitSeries, 10)}&takeChapter=1&page=1`;
-  const listRes = await voratoonGet(listUrl);
-  const seriesItems = listRes.data?.data || [];
+  let usedScrapling = false;
+  let httpStatus = null;
+  let payload = null;
+  let finalUrl = listUrl;
 
-  if (listRes.data && "encrypted" in listRes.data && !Array.isArray(listRes.data?.data)) {
-    logger.warn(
-      "Voratoon",
-      "API api.voratoon.com merespons 200 dengan payload terenkripsi ({ encrypted }) — perlu decoder baru dari upstream.",
-      { status: listRes.status, keys: Object.keys(listRes.data) }
-    );
+  try {
+    const listRes = await voratoonGet(listUrl);
+    httpStatus = listRes.status;
+    finalUrl = listRes.request?.res?.responseUrl || listUrl;
+    payload = listRes.data;
+  } catch (err) {
+    if (err.response?.status === 403 || err.response?.status === 503) {
+      usedScrapling = true;
+      const py = await runScraplingWorker({ source: "voratoon", mode: "list", url: listUrl });
+      httpStatus = py.status;
+      finalUrl = py.finalUrl || listUrl;
+      payload = py.json || null;
+    } else {
+      throw err;
+    }
+  }
+
+  const seriesItems = Array.isArray(payload?.data) ? payload.data : [];
+
+  if (payload && "encrypted" in payload && seriesItems.length === 0) {
+    logger.warn("Voratoon", "Diagnostik: API mengembalikan payload terenkripsi ({ encrypted }).", {
+      httpStatus,
+      finalUrl,
+      usedScrapling,
+      seriesFound: 0,
+      keys: Object.keys(payload),
+    });
     return [];
   }
 
   if (seriesItems.length === 0) {
-    logger.warn("Voratoon", "API merespons 200 tetapi data series kosong.", {
-      status: listRes.status,
-      url: listUrl,
-      keys: Object.keys(listRes.data || {}),
+    logger.warn("Voratoon", "API merespons tanpa daftar series.", {
+      httpStatus,
+      finalUrl,
+      usedScrapling,
+      seriesFound: 0,
+      keys: Object.keys(payload || {}),
     });
     return [];
   }
 
   const origin = await resolveVoratoonOrigin(false);
+  logger.info("Voratoon", "Diagnostik daftar Voratoon.", {
+    httpStatus,
+    finalUrl,
+    usedScrapling,
+    origin,
+    seriesFound: Math.min(seriesItems.length, limitSeries),
+  });
+
   const results = [];
 
   for (const item of seriesItems.slice(0, limitSeries)) {
@@ -60,8 +94,7 @@ export async function fetchVoratoonLatest(limitSeries = 3) {
         .slice(0, MAX_CHAPTERS_PER_SERIES);
 
       const title = series.data?.title || series.title || slug;
-      const coverUrl =
-        series.data?.coverImage || series.data?.cover || series.cover || "";
+      const coverUrl = series.data?.coverImage || series.data?.cover || series.cover || "";
       const synopsis = (
         series.data?.synopsis ||
         series.synopsis ||
@@ -72,9 +105,7 @@ export async function fetchVoratoonLatest(limitSeries = 3) {
       const genres = (series.data?.genres || series.genres || [])
         .map((g) => g.data?.name || g.name || g.title)
         .filter(Boolean);
-      const rawType = String(
-        series.data?.format || series.data?.type || series.type || "Manhwa"
-      );
+      const rawType = String(series.data?.format || series.data?.type || series.type || "Manhwa");
       const type = rawType.toLowerCase().includes("manga")
         ? "Manga"
         : rawType.toLowerCase().includes("manhua")
@@ -84,19 +115,14 @@ export async function fetchVoratoonLatest(limitSeries = 3) {
       for (const ch of sortedChapters) {
         let images = [];
         try {
-          const chRes = await voratoonGet(
-            `${VORATOON_API}/series/${slug}/chapters/${ch.index}`
-          );
+          const chRes = await voratoonGet(`${VORATOON_API}/series/${slug}/chapters/${ch.index}`);
           const chData = chRes.data?.data?.data || chRes.data?.data || {};
           images = chData.images || [];
           if (images.length === 0 && chData.dataImages) {
             images = Object.values(chData.dataImages);
           }
         } catch (err) {
-          logger.warn(
-            "Voratoon",
-            `Lewati gambar ${slug} Ch. ${ch.index}: ${formatHttpError(err)}`
-          );
+          logger.warn("Voratoon", `Lewati gambar ${slug} Ch. ${ch.index}: ${formatHttpError(err)}`);
         }
 
         results.push({
@@ -124,6 +150,11 @@ export async function fetchVoratoonLatest(limitSeries = 3) {
       logger.warn("Voratoon", `Lewati judul ${slug}: ${formatHttpError(err)}`);
     }
   }
+
+  logger.info("Voratoon", "Selesai fetch Voratoon.", {
+    usedScrapling,
+    chaptersFound: results.length,
+  });
 
   return results;
 }

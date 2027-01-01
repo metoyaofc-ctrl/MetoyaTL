@@ -8,18 +8,10 @@ import {
   slugify,
   withRetry,
 } from "../utils.js";
+import { runScraplingWorker } from "../helper/scrapling-bridge.js";
 import { logger } from "../logger.js";
 
-/**
- * Adapter sumber Shinigami (mengikuti struktur modular sumber MetoyaTL).
- * - URL dasar dibaca dari env `SHINIGAMI_BASE_URL` agar mudah diganti bila domain berubah.
- * - Menggunakan proxy opsional `SCRAPER_PROXY_*` lewat `createHttpClient`.
- * - Dikendalikan via env flag `ENABLE_SHINIGAMI`.
- */
-const BASE_URL = (process.env.SHINIGAMI_BASE_URL || "https://shinigami.ae").replace(
-  /\/+$/,
-  ""
-);
+const BASE_URL = (process.env.SHINIGAMI_BASE_URL || "https://shinigami.ae").replace(/\/+$/, "");
 const MAX_CHAPTERS_PER_SERIES = Number(process.env.SHINIGAMI_MAX_CHAPTERS || 10);
 
 function makeClient() {
@@ -30,118 +22,160 @@ function makeClient() {
   });
 }
 
+function shouldFallbackToScrapling(err) {
+  const status = err?.response?.status;
+  return status === 403 || status === 503;
+}
+
 async function fetchShinigamiChapterImages(client, chapterUrl) {
   try {
     const res = await withRetry(() => client.get(chapterUrl), 1, 1000);
-    const $ = cheerio.load(typeof res.data === "string" ? res.data : "");
-    const images = [];
+    const html = typeof res.data === "string" ? res.data : "";
+    const $ = cheerio.load(html);
+    if (detectCloudflareBlock(html, $("title").text().trim())) {
+      const py = await runScraplingWorker({ source: "shinigami", mode: "pages", url: chapterUrl });
+      return py.images || [];
+    }
 
+    const images = [];
     $(".reading-content img, #readerarea img, .chapter-content img").each((_, el) => {
-      const src =
-        $(el).attr("data-src") ||
-        $(el).attr("data-lazy-src") ||
-        $(el).attr("src");
+      const src = $(el).attr("data-src") || $(el).attr("data-lazy-src") || $(el).attr("src");
       if (src && !src.includes("data:image")) {
         const trimmed = src.trim();
         images.push(trimmed.startsWith("http") ? trimmed : `${BASE_URL}${trimmed}`);
       }
     });
-
     return images;
   } catch (err) {
-    logger.warn(
-      "Shinigami",
-      `Gagal ambil gambar chapter ${chapterUrl}: ${formatHttpError(err)}`
-    );
+    if (shouldFallbackToScrapling(err)) {
+      try {
+        const py = await runScraplingWorker({ source: "shinigami", mode: "pages", url: chapterUrl });
+        return py.images || [];
+      } catch (pyErr) {
+        logger.warn("Shinigami", `Scrapling pages gagal ${chapterUrl}: ${pyErr.message}`);
+      }
+    } else {
+      logger.warn("Shinigami", `Gagal ambil gambar chapter ${chapterUrl}: ${formatHttpError(err)}`);
+    }
     return [];
   }
 }
 
 async function fetchShinigamiDetail(client, seriesUrl) {
-  const res = await withRetry(() => client.get(seriesUrl), 1, 1000);
-  const $ = cheerio.load(typeof res.data === "string" ? res.data : "");
+  try {
+    const res = await withRetry(() => client.get(seriesUrl), 1, 1000);
+    const html = typeof res.data === "string" ? res.data : "";
+    const $ = cheerio.load(html);
+    if (detectCloudflareBlock(html, $("title").text().trim())) {
+      const py = await runScraplingWorker({ source: "shinigami", mode: "detail", url: seriesUrl });
+      return { ...(py.detail || {}), altTitles: [], usedScrapling: true };
+    }
 
-  const title = $("h1, .post-title h1, .entry-title").first().text().trim();
-  const coverUrl = (
-    $(".summary_image img, .thumb img").first().attr("data-src") ||
-    $(".summary_image img, .thumb img").first().attr("src") ||
-    ""
-  ).trim();
-  const synopsis = $(
-    ".summary__content p, .entry-content[itemprop='description'], .sinopsis"
-  )
-    .text()
-    .trim();
+    const title = $("h1, .post-title h1, .entry-title").first().text().trim();
+    const coverUrl = (
+      $(".summary_image img, .thumb img").first().attr("data-src") ||
+      $(".summary_image img, .thumb img").first().attr("src") ||
+      ""
+    ).trim();
+    const synopsis = $(".summary__content p, .entry-content[itemprop='description'], .sinopsis")
+      .text()
+      .trim();
 
-  const altRaw = $(".post-content_item:contains('Alternative') .summary-content")
-    .text()
-    .trim();
-  const altTitles = altRaw
-    ? altRaw
-        .split(/[,;/|]/)
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0 && s !== title)
-    : [];
+    const altRaw = $(".post-content_item:contains('Alternative') .summary-content").text().trim();
+    const altTitles = altRaw
+      ? altRaw
+          .split(/[,;/|]/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && s !== title)
+      : [];
 
-  const genres = [];
-  $(".genres-content a, .mgen a, .genre a").each((_, el) => {
-    const g = $(el).text().trim();
-    if (g && !genres.includes(g)) genres.push(g);
-  });
-
-  const chapters = [];
-  $("li.wp-manga-chapter a, #chapterlist li a, .eplister a").each((_, el) => {
-    const href = $(el).attr("href") || "";
-    const text = $(el).text().trim();
-    const num = parseChapterNumber(text);
-    if (!href || num === null) return;
-    chapters.push({
-      chapterNumber: num,
-      chapterTitle: text || `Chapter ${num}`,
-      chapterUrl: href.startsWith("http") ? href : `${BASE_URL}${href}`,
+    const genres = [];
+    $(".genres-content a, .mgen a, .genre a").each((_, el) => {
+      const g = $(el).text().trim();
+      if (g && !genres.includes(g)) genres.push(g);
     });
-  });
 
-  chapters.sort((a, b) => a.chapterNumber - b.chapterNumber);
+    const chapters = [];
+    $("li.wp-manga-chapter a, #chapterlist li a, .eplister a").each((_, el) => {
+      const href = $(el).attr("href") || "";
+      const text = $(el).text().trim();
+      const num = parseChapterNumber(text);
+      if (!href || num === null) return;
+      chapters.push({
+        chapterNumber: num,
+        chapterTitle: text || `Chapter ${num}`,
+        chapterUrl: href.startsWith("http") ? href : `${BASE_URL}${href}`,
+      });
+    });
 
-  return { title, altTitles, coverUrl, synopsis, genres, chapters };
+    chapters.sort((a, b) => a.chapterNumber - b.chapterNumber);
+    return { title, altTitles, coverUrl, synopsis, genres, chapters, usedScrapling: false };
+  } catch (err) {
+    if (shouldFallbackToScrapling(err)) {
+      const py = await runScraplingWorker({ source: "shinigami", mode: "detail", url: seriesUrl });
+      return { ...(py.detail || {}), altTitles: [], usedScrapling: true };
+    }
+    throw err;
+  }
 }
 
 export async function fetchShinigamiLatest(limitSeries = 3) {
   const client = makeClient();
-  const res = await withRetry(() => client.get("/"));
-  const html = typeof res.data === "string" ? res.data : "";
-  const $ = cheerio.load(html);
-  const pageTitle = $("title").text().trim();
+  let usedScrapling = false;
+  let httpStatus = null;
+  let finalUrl = BASE_URL;
+  let seriesEntries = [];
 
-  const cards = $(".page-item-detail, .listupd .bsx, .bs, .uta, article");
-  if (cards.length === 0) {
-    logger.warn("Shinigami", "0 item ditemukan di halaman utama.", {
-      status: res.status,
-      url: BASE_URL,
-      htmlBytes: html.length,
-      pageTitle: pageTitle.slice(0, 100),
-      cloudflareDetected: detectCloudflareBlock(html, pageTitle),
+  try {
+    const res = await withRetry(() => client.get("/"), 1, 1200);
+    httpStatus = res.status;
+    finalUrl = res.request?.res?.responseUrl || BASE_URL;
+    const html = typeof res.data === "string" ? res.data : "";
+    const $ = cheerio.load(html);
+    const pageTitle = $("title").text().trim();
+
+    const cards = $(".page-item-detail, .listupd .bsx, .bs, .uta, article");
+    if (detectCloudflareBlock(html, pageTitle) || cards.length === 0) {
+      throw Object.assign(new Error("Cloudflare atau 0 kartu seri di Node.js"), {
+        response: { status: 403 },
+      });
+    }
+
+    cards.each((_, el) => {
+      if (seriesEntries.length >= limitSeries) return false;
+      const href = $(el).find("a").first().attr("href") || "";
+      if (!href) return;
+      const fullUrl = href.startsWith("http") ? href : `${BASE_URL}${href}`;
+      if (!seriesEntries.some((s) => s.url === fullUrl)) seriesEntries.push({ url: fullUrl });
     });
-    return [];
+  } catch (err) {
+    if (shouldFallbackToScrapling(err)) {
+      usedScrapling = true;
+      const py = await runScraplingWorker({ source: "shinigami", mode: "list", url: `${BASE_URL}/` });
+      httpStatus = py.status;
+      finalUrl = py.finalUrl || BASE_URL;
+      seriesEntries = (py.items || []).slice(0, limitSeries);
+    } else {
+      throw err;
+    }
   }
 
-  const seriesLinks = [];
-  cards.each((_, el) => {
-    if (seriesLinks.length >= limitSeries) return false;
-    const href = $(el).find("a").first().attr("href") || "";
-    if (!href) return;
-    const fullUrl = href.startsWith("http") ? href : `${BASE_URL}${href}`;
-    if (!seriesLinks.includes(fullUrl)) seriesLinks.push(fullUrl);
+  logger.info("Shinigami", "Diagnostik daftar komik.", {
+    httpStatus,
+    finalUrl,
+    usedScrapling,
+    seriesFound: seriesEntries.length,
+    reason: seriesEntries.length === 0 ? "0 judul ditemukan dari Shinigami" : null,
   });
 
   const results = [];
-  for (const seriesUrl of seriesLinks) {
+  for (const entry of seriesEntries) {
     try {
-      const detail = await fetchShinigamiDetail(client, seriesUrl);
+      const detail = await fetchShinigamiDetail(client, entry.url);
+      if (detail.usedScrapling) usedScrapling = true;
       if (!detail.title) continue;
 
-      const picked = detail.chapters.slice(0, MAX_CHAPTERS_PER_SERIES);
+      const picked = (detail.chapters || []).slice(0, MAX_CHAPTERS_PER_SERIES);
       for (const ch of picked) {
         const images = await fetchShinigamiChapterImages(client, ch.chapterUrl);
         results.push({
@@ -150,13 +184,13 @@ export async function fetchShinigamiLatest(limitSeries = 3) {
           slug: slugify(detail.title),
           title: detail.title,
           normalizedTitle: normalizeTitle(detail.title),
-          altTitles: detail.altTitles,
+          altTitles: detail.altTitles || [],
           type: "Manhwa",
           status: "Ongoing",
-          genres: detail.genres,
-          synopsis: detail.synopsis,
-          cover: detail.coverUrl,
-          coverUrl: detail.coverUrl,
+          genres: detail.genres || [],
+          synopsis: detail.synopsis || "",
+          cover: detail.coverUrl || entry.coverUrl || "",
+          coverUrl: detail.coverUrl || entry.coverUrl || "",
           chapterNumber: ch.chapterNumber,
           chapterTitle: ch.chapterTitle,
           releasedAt: new Date().toISOString(),
@@ -165,9 +199,14 @@ export async function fetchShinigamiLatest(limitSeries = 3) {
         });
       }
     } catch (err) {
-      logger.warn("Shinigami", `Lewati seri ${seriesUrl}: ${formatHttpError(err)}`);
+      logger.warn("Shinigami", `Lewati seri ${entry.url}: ${formatHttpError(err)}`);
     }
   }
+
+  logger.info("Shinigami", "Selesai fetch Shinigami.", {
+    usedScrapling,
+    chaptersFound: results.length,
+  });
 
   return results;
 }

@@ -7,6 +7,9 @@ import type { ChapterSummary, Series, SeriesType } from "@/types";
 
 export const revalidate = 300;
 
+const DEFAULT_PAGE_SIZE = 200;
+const MAX_PAGE_SIZE = 500;
+
 function normalizeAdminSeriesDoc(id: string, raw: Record<string, unknown>): Series {
   const title = typeof raw.title === "string" && raw.title.trim() ? raw.title : id;
   const type = (
@@ -69,15 +72,17 @@ function normalizeAdminSeriesDoc(id: string, raw: Record<string, unknown>): Seri
 }
 
 /**
- * Cached catalog endpoint:
- * Menggunakan header `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`
- * agar tidak memicu query koleksi penuh ke Firestore di setiap request pengunjung.
+ * Cached paginated catalog endpoint (default 200 item per halaman, maks 500):
+ * - Query param `limit` (default 200)
+ * - Query param `after` (doc ID terakhir dari halaman sebelumnya)
+ * - Mengembalikan `{ items, source, nextCursor, hasMore }`
  */
 export async function GET(request: NextRequest) {
-  const rawLimit = Number(request.nextUrl.searchParams.get("limit") || 60);
-  const maxItems = Number.isFinite(rawLimit)
-    ? Math.min(Math.max(rawLimit, 1), 150)
-    : 60;
+  const rawLimit = Number(request.nextUrl.searchParams.get("limit") || DEFAULT_PAGE_SIZE);
+  const pageSize = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(rawLimit, 1), MAX_PAGE_SIZE)
+    : DEFAULT_PAGE_SIZE;
+  const afterId = request.nextUrl.searchParams.get("after")?.trim() || "";
 
   const cacheHeaders = {
     "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
@@ -86,20 +91,36 @@ export async function GET(request: NextRequest) {
   const adminDb = getAdminFirestore();
   if (adminDb) {
     try {
-      const snap = await adminDb
+      let q = adminDb
         .collection("series")
         .orderBy("updatedAt", "desc")
-        .limit(maxItems)
-        .get();
+        .limit(pageSize + 1);
 
-      if (!snap.empty) {
-        const items = snap.docs.map((d) =>
-          normalizeAdminSeriesDoc(d.id, d.data() as Record<string, unknown>)
-        );
-        return NextResponse.json({ items, source: "firestore" }, { headers: cacheHeaders });
+      if (afterId) {
+        const afterSnap = await adminDb.collection("series").doc(afterId).get();
+        if (afterSnap.exists) {
+          q = q.startAfter(afterSnap);
+        }
       }
+
+      const snap = await q.get();
+
+      if (snap.empty && !afterId) {
+        return NextResponse.json(
+          { items: getSortedLatestUpdates(), source: "mock", nextCursor: null, hasMore: false },
+          { headers: cacheHeaders }
+        );
+      }
+
+      const hasMore = snap.docs.length > pageSize;
+      const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+      const items = pageDocs.map((d) =>
+        normalizeAdminSeriesDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      const nextCursor = hasMore ? pageDocs[pageDocs.length - 1]?.id || null : null;
+
       return NextResponse.json(
-        { items: getSortedLatestUpdates(), source: "mock" },
+        { items, source: "firestore", nextCursor, hasMore },
         { headers: cacheHeaders }
       );
     } catch (err) {
@@ -107,6 +128,6 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const res = await fetchAllSeries(maxItems, { skipApiCache: true });
+  const res = await fetchAllSeries(pageSize, { skipApiCache: true, after: afterId || undefined });
   return NextResponse.json(res, { headers: cacheHeaders });
 }

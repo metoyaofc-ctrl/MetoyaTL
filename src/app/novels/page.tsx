@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Search, ScrollText } from "lucide-react";
-import { fetchAllSeries } from "@/lib/catalog";
+import { DEFAULT_CATALOG_PAGE_SIZE, fetchAllSeries } from "@/lib/catalog";
 import { getSeriesByType } from "@/lib/mock-data";
 import { SeriesCard } from "@/components/SeriesCard";
 import type { Series } from "@/types";
@@ -12,7 +12,7 @@ export default function NovelsDirectoryPage() {
 
   useEffect(() => {
     let active = true;
-    fetchAllSeries(60).then(({ items }) => {
+    fetchAllSeries(DEFAULT_CATALOG_PAGE_SIZE).then(({ items }) => {
       if (active) {
         const novels = items.filter((s) => s.type === "Novel");
         if (novels.length > 0) setAllNovels(novels);
