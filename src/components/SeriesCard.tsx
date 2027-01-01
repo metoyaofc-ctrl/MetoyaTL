@@ -1,0 +1,53 @@
+"use client";
+
+import React from "react";
+import Link from "next/link";
+import type { Series } from "@/types";
+import { cn, formatRelativeTime, getTypeBadgeClasses } from "@/lib/utils";
+
+interface SeriesCardProps {
+  series: Series;
+}
+
+export function SeriesCard({ series }: SeriesCardProps) {
+  const latestChapters = [...series.chapters].sort((a, b) => b.number - a.number).slice(0, 3);
+
+  return (
+    <article className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:border-brand-500/40 hover:shadow-lg dark:border-surface-border dark:bg-surface-card dark:hover:border-brand-500/40">
+      <Link href={`/series/${series.slug}`} className="relative aspect-[5/7] w-full overflow-hidden bg-slate-900">
+        <img
+          src={series.coverUrl}
+          alt={series.title}
+          loading="lazy"
+          decoding="async"
+          className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+        />
+        <span className={cn("absolute left-2.5 top-2.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold backdrop-blur-md", getTypeBadgeClasses(series.type))}>
+          {series.type}
+        </span>
+      </Link>
+
+      <div className="flex flex-1 flex-col p-3.5">
+        <Link href={`/series/${series.slug}`}>
+          <h3 className="line-clamp-2 text-sm font-bold leading-snug text-slate-900 transition group-hover:text-brand-600 dark:text-white dark:group-hover:text-brand-400">
+            {series.title}
+          </h3>
+        </Link>
+
+        <ul className="mt-3 space-y-1.5">
+          {latestChapters.map((ch) => (
+            <li key={ch.id}>
+              <Link
+                href={`/read/${series.slug}/${ch.number}`}
+                className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs transition hover:bg-brand-500/10 hover:text-brand-600 dark:bg-slate-800/60 dark:text-slate-200 dark:hover:bg-brand-500/15 dark:hover:text-brand-300"
+              >
+                <span className="font-semibold">Ch. {ch.number}</span>
+                <span className="shrink-0 text-[11px] text-slate-400">{formatRelativeTime(ch.releasedAt)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </article>
+  );
+}

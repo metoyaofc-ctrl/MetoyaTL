@@ -1,0 +1,60 @@
+import "dotenv/config";
+import cron from "node-cron";
+import { logger } from "./logger.js";
+import { initDatabase, upsertUpdates } from "./db.js";
+import { fetchMangaDexLatest } from "./sources/mangadex.js";
+import { fetchKomikuLatest } from "./sources/komiku.js";
+import { fetchVoratoonLatest } from "./sources/voratoon.js";
+
+const SOURCES = [
+  { name: "MangaDex API", runner: fetchMangaDexLatest },
+  { name: "Komiku", runner: fetchKomikuLatest },
+  { name: "Voratoon", runner: fetchVoratoonLatest },
+];
+
+async function runCycle() {
+  logger.info("core", "Memulai siklus pengecekan chapter terbaru...");
+  const collected = [];
+
+  for (const source of SOURCES) {
+    try {
+      const data = await source.runner(10);
+      logger.info(source.name, `Berhasil mengambil ${data.length} item.`);
+      collected.push(...data);
+    } catch (err) {
+      logger.error(
+        source.name,
+        `Gagal scrape sumber (fallback aktif, lanjut sumber berikutnya): ${err.message}`
+      );
+    }
+  }
+
+  const seen = new Set();
+  const uniqueItems = collected.filter((item) => {
+    const key = `${item.slug}::${item.chapterNumber}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
+  const { saved, skipped } = await upsertUpdates(uniqueItems);
+  logger.info("core", "Siklus selesai.", {
+    totalFetched: collected.length,
+    unique: uniqueItems.length,
+    saved,
+    skippedDuplicates: skipped,
+  });
+}
+
+initDatabase();
+
+const isCronMode = process.argv.includes("--cron");
+if (isCronMode) {
+  logger.info("core", "Mode Cron aktif: berjalan setiap 30 menit (*/30 * * * *).");
+  await runCycle();
+  cron.schedule("*/30 * * * *", async () => {
+    await runCycle();
+  });
+} else {
+  await runCycle();
+}

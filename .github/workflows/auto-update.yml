@@ -1,0 +1,34 @@
+name: Auto-Update Chapter Scraper
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  scrape-updates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install scraper dependencies
+        working-directory: scraper
+        run: npm install --no-audit --no-fund
+
+      - name: Run auto-update scraper
+        working-directory: scraper
+        env:
+          SCRAPER_DRY_RUN: ${{ secrets.SCRAPER_DRY_RUN || 'true' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          KOMIKU_BASE_URL: ${{ secrets.KOMIKU_BASE_URL || 'https://komiku.id' }}
+          VORATOON_BASE_URL: ${{ secrets.VORATOON_BASE_URL || 'https://voratoon.com' }}
+          VORATOON_PROXY: ${{ secrets.VORATOON_PROXY }}
+        run: npm run scrape

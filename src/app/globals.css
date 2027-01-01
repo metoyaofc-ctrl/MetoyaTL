@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-surface-light text-slate-900 antialiased transition-colors duration-200 dark:bg-surface-dark dark:text-slate-100;
+  }
+}
+
+.novel-prose {
+  font-family: var(--font-lora), Georgia, serif;
+  font-size: 1.09rem;
+  line-height: 1.9;
+  text-align: justify;
+  hyphens: auto;
+}
+
+.novel-prose p {
+  margin-bottom: 1.25rem;
+}
+
+.novel-prose p.novel-dialog {
+  padding-left: 0.9rem;
+  border-left: 2px solid rgba(99, 102, 241, 0.35);
+  margin-bottom: 1.05rem;
+}
