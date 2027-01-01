@@ -1,6 +1,7 @@
 import "dotenv/config";
 import cron from "node-cron";
 import { logger } from "./logger.js";
+import { formatHttpError } from "./utils.js";
 import { initDatabase, upsertUpdates } from "./db.js";
 import { fetchMangaDexLatest } from "./sources/mangadex.js";
 import { fetchKomikuLatest } from "./sources/komiku.js";
@@ -19,12 +20,16 @@ async function runCycle() {
   for (const source of SOURCES) {
     try {
       const data = await source.runner(10);
-      logger.info(source.name, `Berhasil mengambil ${data.length} item.`);
+      if (data.length === 0) {
+        logger.warn(source.name, "Selesai dengan 0 item (cek detail diagnostic di atas).");
+      } else {
+        logger.info(source.name, `Berhasil mengambil ${data.length} item.`);
+      }
       collected.push(...data);
     } catch (err) {
       logger.error(
         source.name,
-        `Gagal scrape sumber (fallback aktif, lanjut sumber berikutnya): ${err.message}`
+        `Gagal scrape sumber (fallback aktif, lanjut sumber berikutnya): ${formatHttpError(err)}`
       );
     }
   }
