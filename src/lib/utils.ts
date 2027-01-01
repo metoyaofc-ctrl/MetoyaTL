@@ -30,10 +30,9 @@ export function cn(...classes: Array<string | false | null | undefined>): string
   return classes.filter(Boolean).join(" ");
 }
 
-export function resolveImageSrc(url: string, referer?: string): string {
+export function resolveImageSrc(url: string): string {
   if (!url) return "";
   if (url.startsWith("data:") || url.startsWith("/")) return url;
   const params = new URLSearchParams({ url });
-  if (referer) params.set("referer", referer);
   return `/api/image-proxy?${params.toString()}`;
 }

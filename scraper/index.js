@@ -4,6 +4,7 @@ import { logger } from "./logger.js";
 import { formatHttpError, getOptionalProxyConfig } from "./utils.js";
 import { initDatabase, upsertUpdates } from "./db.js";
 import { fetchMangaDexLatest } from "./sources/mangadex.js";
+import { fetchShinigamiLatest } from "./sources/shinigami.js";
 import { fetchKomikuLatest } from "./sources/komiku.js";
 import { fetchVoratoonLatest } from "./sources/voratoon.js";
 
@@ -25,6 +26,12 @@ const SOURCES = [
     name: "MangaDex API",
     enabled: true,
     runner: () => fetchMangaDexLatest(),
+  },
+  {
+    name: "Shinigami",
+    enabled: isSourceEnabled("ENABLE_SHINIGAMI"),
+    reasonOff: "ENABLE_SHINIGAMI belum aktif & proxy belum diisi di GitHub Actions",
+    runner: () => fetchShinigamiLatest(Number(process.env.SHINIGAMI_MAX_SERIES || 3)),
   },
   {
     name: "Komiku",
@@ -71,7 +78,8 @@ async function runCycle() {
 
   const seen = new Set();
   const uniqueItems = collected.filter((item) => {
-    const key = `${item.slug}::${item.chapterNumber}`;
+    const src = item.source || item.sourceName || "unknown";
+    const key = `${src}::${item.slug}::${item.chapterNumber}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

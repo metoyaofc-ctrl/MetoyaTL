@@ -11,6 +11,7 @@ export interface ChapterSummary {
   releasedAt: string;
   images?: string[];
   content?: string[];
+  source?: string;
   sourceName?: string;
   mangadexChapterId?: string;
   pagesFetchedAt?: string;
@@ -20,6 +21,7 @@ export interface Series {
   id: string;
   slug: string;
   title: string;
+  normalizedTitle?: string;
   altTitles: string[];
   type: SeriesType;
   status: SeriesStatus;
@@ -28,6 +30,7 @@ export interface Series {
   rating: number;
   genres: string[];
   synopsis: string;
+  cover?: string;
   coverUrl: string;
   updatedAt: string;
   chapters: ChapterSummary[];
@@ -50,6 +53,7 @@ export interface HistoryItem {
   coverUrl: string;
   chapterNumber: number;
   chapterTitle: string;
+  lastScrollY?: number;
   readAt: string;
 }
 

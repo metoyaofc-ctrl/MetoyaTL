@@ -2,20 +2,29 @@ import { NextRequest, NextResponse } from "next/server";
 
 const DEFAULT_ALLOWED = [
   "uploads.mangadex.org",
+  "cmdxd98sb0x3yprd.mangadex.network",
   "mangadex.network",
+  "shinigami.ae",
+  "assets.shinigami.ae",
+  "storage.shinigami.ae",
+  "id.shinigami.ae",
+  "shinigami.id",
   "komiku.id",
   "komiku.org",
   "cdn.komiku.co.id",
   "img.komiku.org",
   "voratoon.com",
   "voratoon.id",
-  "shinigami.ae",
 ];
 
 function getAllowedHosts(): string[] {
   const envList = process.env.IMAGE_PROXY_ALLOWED_HOSTS;
   if (!envList) return DEFAULT_ALLOWED;
-  return envList.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  const extras = envList
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return Array.from(new Set([...DEFAULT_ALLOWED, ...extras]));
 }
 
 function isAllowedHost(hostname: string, allowList: string[]): boolean {
@@ -23,9 +32,14 @@ function isAllowedHost(hostname: string, allowList: string[]): boolean {
   return allowList.some((allowed) => lower === allowed || lower.endsWith(`.${allowed}`));
 }
 
+/**
+ * Image Proxy ketat untuk cover & halaman komik:
+ * - Allowlist domain ketat (MangaDex, Shinigami, Komiku, Voratoon)
+ * - TIDAK meneruskan header Referer browser (menghindari hotlink block & kebocoran origin)
+ * - Cache-Control agresif agar Vercel Edge CDN tidak mengunduh ulang gambar yang sama
+ */
 export async function GET(request: NextRequest) {
   const rawUrl = request.nextUrl.searchParams.get("url");
-  const customReferer = request.nextUrl.searchParams.get("referer");
 
   if (!rawUrl) {
     return NextResponse.json({ error: "Parameter url wajib diisi." }, { status: 400 });
@@ -45,24 +59,27 @@ export async function GET(request: NextRequest) {
   const allowedHosts = getAllowedHosts();
   if (!isAllowedHost(parsed.hostname, allowedHosts)) {
     return NextResponse.json(
-      { error: "Domain gambar belum ada di daftar IMAGE_PROXY_ALLOWED_HOSTS." },
+      { error: "Domain gambar tidak berada dalam allowlist." },
       { status: 403 }
     );
   }
 
   try {
+    // Sengaja tidak menyertakan header Referer dari browser
     const upstream = await fetch(parsed.toString(), {
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-        Referer: customReferer || `${parsed.protocol}//${parsed.hostname}/`,
+        "User-Agent": "MetoyaTL-ImageProxy/1.0 (+https://github.com/metoyaofc-ctrl/MetoyaTL)",
         Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
       },
-      next: { revalidate: 86400 },
+      referrerPolicy: "no-referrer",
+      next: { revalidate: 604800 },
     });
 
     if (!upstream.ok) {
-      return NextResponse.json({ error: `Gagal mengambil gambar (${upstream.status}).` }, { status: upstream.status });
+      return NextResponse.json(
+        { error: `Gagal mengambil gambar (${upstream.status}).` },
+        { status: upstream.status }
+      );
     }
 
     const contentType = upstream.headers.get("content-type") || "image/jpeg";
@@ -72,10 +89,15 @@ export async function GET(request: NextRequest) {
       status: 200,
       headers: {
         "Content-Type": contentType,
-        "Cache-Control": "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800",
+        "Cache-Control":
+          "public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch {
-    return NextResponse.json({ error: "Terjadi kesalahan saat meneruskan gambar." }, { status: 502 });
+    return NextResponse.json(
+      { error: "Terjadi kesalahan saat meneruskan gambar." },
+      { status: 502 }
+    );
   }
 }

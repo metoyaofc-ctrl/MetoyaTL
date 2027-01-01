@@ -23,6 +23,7 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
       number: Number(obj.number ?? 0),
       title: typeof obj.title === "string" ? obj.title : `Chapter ${obj.number ?? ""}`,
       releasedAt: typeof obj.releasedAt === "string" ? obj.releasedAt : new Date().toISOString(),
+      source: typeof obj.source === "string" ? obj.source : undefined,
       sourceName: typeof obj.sourceName === "string" ? obj.sourceName : undefined,
       mangadexChapterId:
         typeof obj.mangadexChapterId === "string" ? obj.mangadexChapterId : undefined,
@@ -30,7 +31,9 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
   });
 
   const coverUrl =
-    typeof raw.coverUrl === "string" && raw.coverUrl.trim()
+    typeof raw.cover === "string" && raw.cover.trim()
+      ? raw.cover
+      : typeof raw.coverUrl === "string" && raw.coverUrl.trim()
       ? raw.coverUrl
       : generateCoverSvg(title, type, "#0f172a", "#312e81", "#818cf8", type);
 
@@ -38,6 +41,8 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
     id,
     slug: typeof raw.slug === "string" && raw.slug.trim() ? raw.slug : id,
     title,
+    normalizedTitle:
+      typeof raw.normalizedTitle === "string" ? raw.normalizedTitle : undefined,
     altTitles: Array.isArray(raw.altTitles)
       ? raw.altTitles.filter((a): a is string => typeof a === "string")
       : [],
@@ -54,6 +59,7 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
       typeof raw.synopsis === "string" && raw.synopsis.trim()
         ? raw.synopsis
         : "Sinopsis belum tersedia.",
+    cover: coverUrl,
     coverUrl,
     updatedAt:
       typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
@@ -62,13 +68,33 @@ function normalizeSeriesDoc(id: string, raw: Record<string, unknown>): Series {
 }
 
 /**
- * Mengambil seluruh katalog dari Firestore `series` (1 read koleksi, memakai `latestChapters`).
- * Jika Firestore kosong / belum terkonfigurasi / gagal, otomatis fallback ke MOCK_SERIES.
+ * Mengambil seluruh katalog melalui `/api/series` (cached s-maxage=300 di Edge CDN Vercel)
+ * agar hemat kuota Firestore. Fallback ke direct Firestore atau MOCK_SERIES bila gagal.
  */
-export async function fetchAllSeries(maxItems = 60): Promise<{
+export async function fetchAllSeries(
+  maxItems = 60,
+  options: { skipApiCache?: boolean } = {}
+): Promise<{
   items: Series[];
   source: "firestore" | "mock";
 }> {
+  if (typeof window !== "undefined" && !options.skipApiCache) {
+    try {
+      const res = await fetch(`/api/series?limit=${maxItems}`);
+      if (res.ok) {
+        const json = (await res.json()) as {
+          items?: Series[];
+          source?: "firestore" | "mock";
+        };
+        if (Array.isArray(json.items) && json.items.length > 0) {
+          return { items: json.items, source: json.source || "firestore" };
+        }
+      }
+    } catch {
+      // Fallback ke client Firestore SDK di bawah
+    }
+  }
+
   if (!isFirebaseConfigured || !db) {
     return { items: getSortedLatestUpdates(), source: "mock" };
   }
@@ -92,10 +118,6 @@ export async function fetchAllSeries(maxItems = 60): Promise<{
   }
 }
 
-/**
- * Mengambil detail lengkap 1 judul beserta seluruh daftar chapter dari Firestore.
- * Fallback otomatis ke MOCK_SERIES bila tidak ditemukan di Firestore.
- */
 export async function fetchSeriesBySlug(slug: string): Promise<Series | null> {
   if (!slug) return null;
 
@@ -125,6 +147,7 @@ export async function fetchSeriesBySlug(slug: string): Promise<Series | null> {
               content: Array.isArray(c.content)
                 ? c.content.filter((p): p is string => typeof p === "string")
                 : undefined,
+              source: typeof c.source === "string" ? c.source : undefined,
               sourceName:
                 typeof c.sourceName === "string" ? c.sourceName : undefined,
               mangadexChapterId:

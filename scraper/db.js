@@ -1,6 +1,6 @@
 import admin from "firebase-admin";
 import { logger } from "./logger.js";
-import { slugify } from "./utils.js";
+import { normalizeTitle, slugify } from "./utils.js";
 
 let firestore = null;
 const dryRun = process.env.SCRAPER_DRY_RUN !== "false";
@@ -27,9 +27,9 @@ export function initDatabase() {
 }
 
 export async function getSyncCursor(docId = "mangadex_sync") {
-  if (!firestore) return { offset: 0 };
+  if (!firestore) return { offset: 0, total: 0 };
   const snap = await firestore.collection("meta").doc(docId).get();
-  if (!snap.exists) return { offset: 0 };
+  if (!snap.exists) return { offset: 0, total: 0 };
   const data = snap.data() || {};
   return {
     offset: Number.isFinite(Number(data.offset)) ? Number(data.offset) : 0,
@@ -57,22 +57,74 @@ export async function saveSyncCursor(docId = "mangadex_sync", state = {}) {
 }
 
 /**
- * Deduplikasi & simpan batch metadata seri + daftar chapter ke Firestore:
- * - Dokumen seri: `series/{slug}` (menyertakan `latestChapters` top 3)
- * - Subkoleksi chapter: `series/{slug}/chapters/{chapterNumber}`
- *   - Untuk MangaDex: simpan `mangadexChapterId` (tanpa URL gambar sementara -> diambil on-demand di reader)
- *   - Untuk Komiku/Voratoon: simpan daftar URL gambar statis langsung bila tersedia
+ * Bangun indeks deduplikasi judul dari koleksi `series` di Firestore
+ * berdasarkan `normalizedTitle` atau irisan `altTitles`.
+ */
+async function buildDeduplicationIndex() {
+  const byNorm = new Map();
+  if (!firestore) return byNorm;
+
+  const snap = await firestore
+    .collection("series")
+    .select("slug", "title", "normalizedTitle", "altTitles")
+    .get();
+
+  snap.forEach((doc) => {
+    const d = doc.data() || {};
+    const primaryNorm = d.normalizedTitle || normalizeTitle(d.title || doc.id);
+    if (primaryNorm) byNorm.set(primaryNorm, doc.id);
+    if (Array.isArray(d.altTitles)) {
+      for (const alt of d.altTitles) {
+        const altNorm = normalizeTitle(alt);
+        if (altNorm && !byNorm.has(altNorm)) {
+          byNorm.set(altNorm, doc.id);
+        }
+      }
+    }
+  });
+
+  return byNorm;
+}
+
+function findMatchingSlug(sample, byNorm) {
+  const candidates = [
+    sample.normalizedTitle || normalizeTitle(sample.title),
+    ...(Array.isArray(sample.altTitles) ? sample.altTitles.map(normalizeTitle) : []),
+  ].filter(Boolean);
+
+  for (const key of candidates) {
+    if (byNorm.has(key)) return byNorm.get(key);
+  }
+  return sample.slug || slugify(sample.title);
+}
+
+/**
+ * Deduplikasi lintas sumber (MangaDex, Shinigami, Komiku, Voratoon) & batch upsert:
+ * - Mencocokkan berdasarkan `normalizedTitle` atau irisan `altTitles`
+ * - Menggabungkan judul yang sama ke satu dokumen `series/{slug}`
+ * - Menyimpan chapter per sumber (`source`: mangadex | shinigami | komiku | voratoon)
+ *   agar reader & detail page bisa memilih mirror chapter tanpa kartu kembar
  */
 export async function upsertUpdates(items) {
   let saved = 0;
   let skipped = 0;
 
-  // Kelompokkan per slug agar `series/{slug}` dan `latestChapters` cukup di-merge 1x per seri
+  const dedupIndex = await buildDeduplicationIndex();
   const bySlug = new Map();
+
   for (const item of items) {
-    const slug = item.slug || slugify(item.title);
-    if (!bySlug.has(slug)) bySlug.set(slug, []);
-    bySlug.get(slug).push({ ...item, slug });
+    const sourceKey = (item.source || slugify(item.sourceName || "unknown")).toLowerCase();
+    const matchedSlug = findMatchingSlug(item, dedupIndex);
+    const norm = item.normalizedTitle || normalizeTitle(item.title);
+    if (norm && !dedupIndex.has(norm)) dedupIndex.set(norm, matchedSlug);
+
+    if (!bySlug.has(matchedSlug)) bySlug.set(matchedSlug, []);
+    bySlug.get(matchedSlug).push({
+      ...item,
+      slug: matchedSlug,
+      source: sourceKey,
+      normalizedTitle: norm,
+    });
   }
 
   for (const [slug, group] of bySlug.entries()) {
@@ -80,12 +132,12 @@ export async function upsertUpdates(items) {
 
     if (!firestore) {
       logger.info("db:dry-run", `Siap index: ${sample.title} (${sample.type})`, {
-        source: sample.sourceName,
+        source: sample.source,
         slug,
+        normalizedTitle: sample.normalizedTitle,
         chapters: group.length,
-        hasCover: Boolean(sample.coverUrl),
+        hasCover: Boolean(sample.cover || sample.coverUrl),
         genres: sample.genres?.length ?? 0,
-        sampleMdChapterId: sample.mangadexChapterId || null,
       });
       saved += group.length;
       continue;
@@ -101,17 +153,31 @@ export async function upsertUpdates(items) {
     const latestMap = new Map(prevLatest.map((c) => [Number(c.number), c]));
     let newestReleasedAt = existingSeries?.updatedAt || new Date(0).toISOString();
 
+    const mergedAltTitles = Array.from(
+      new Set([
+        ...(Array.isArray(existingSeries?.altTitles) ? existingSeries.altTitles : []),
+        ...(Array.isArray(sample.altTitles) ? sample.altTitles : []),
+        ...(existingSeries?.title && existingSeries.title !== sample.title
+          ? [existingSeries.title]
+          : []),
+      ])
+    ).filter((t) => typeof t === "string" && t.trim().length > 0);
+
     const pendingWrites = [];
 
     for (const item of group) {
-      const chapterDocId = String(item.chapterNumber).replace(/\./g, "_");
+      const numId = String(item.chapterNumber).replace(/\./g, "_");
+      // Pisahkan dokumen chapter per sumber agar mirror tidak saling menimpa
+      const chapterDocId =
+        item.source === "mangadex" ? numId : `${item.source}__${numId}`;
       const chapterRef = seriesRef.collection("chapters").doc(chapterDocId);
 
       const chapterPayload = {
-        id: `${slug}-ch-${chapterDocId}`,
+        id: chapterDocId,
         number: item.chapterNumber,
         title: item.chapterTitle || `Chapter ${item.chapterNumber}`,
         releasedAt: item.releasedAt || new Date().toISOString(),
+        source: item.source,
         sourceName: item.sourceName,
         sourceUrl: item.sourceUrl || "",
       };
@@ -128,6 +194,7 @@ export async function upsertUpdates(items) {
         number: chapterPayload.number,
         title: chapterPayload.title,
         releasedAt: chapterPayload.releasedAt,
+        source: chapterPayload.source,
         sourceName: chapterPayload.sourceName,
         ...(chapterPayload.mangadexChapterId
           ? { mangadexChapterId: chapterPayload.mangadexChapterId }
@@ -141,7 +208,6 @@ export async function upsertUpdates(items) {
       pendingWrites.push({ chapterRef, chapterPayload });
     }
 
-    // Batch write (maks 400 operasi per batch agar aman dari batas 500 Firestore)
     const existingRefs = pendingWrites.map((w) => w.chapterRef);
     const existingSnaps = existingRefs.length ? await firestore.getAll(...existingRefs) : [];
 
@@ -158,16 +224,18 @@ export async function upsertUpdates(items) {
 
     for (let i = 0; i < pendingWrites.length; i++) {
       const { chapterRef, chapterPayload } = pendingWrites[i];
-      const exists = existingSnaps[i]?.exists;
-      if (exists) {
-        // Jika dokumen sudah ada tapi belum punya mangadexChapterId, lengkapi field tersebut
-        if (
-          chapterPayload.mangadexChapterId &&
-          !existingSnaps[i].data()?.mangadexChapterId
-        ) {
+      const existingData = existingSnaps[i]?.exists ? existingSnaps[i].data() : null;
+      if (existingData) {
+        const needsMdId =
+          chapterPayload.mangadexChapterId && !existingData.mangadexChapterId;
+        const needsSource = !existingData.source;
+        if (needsMdId || needsSource) {
           batch.set(
             chapterRef,
-            { mangadexChapterId: chapterPayload.mangadexChapterId },
+            {
+              ...(needsMdId ? { mangadexChapterId: chapterPayload.mangadexChapterId } : {}),
+              ...(needsSource ? { source: chapterPayload.source } : {}),
+            },
             { merge: true }
           );
           ops++;
@@ -178,6 +246,7 @@ export async function upsertUpdates(items) {
         }
         continue;
       }
+
       batch.set(chapterRef, chapterPayload, { merge: true });
       ops++;
       saved++;
@@ -188,23 +257,38 @@ export async function upsertUpdates(items) {
       .sort((a, b) => Number(b.number) - Number(a.number))
       .slice(0, 3);
 
+    const bestCover =
+      existingSeries?.cover ||
+      existingSeries?.coverUrl ||
+      sample.cover ||
+      sample.coverUrl ||
+      "";
+
     batch.set(
       seriesRef,
       {
         id: slug,
         slug,
-        title: sample.title || existingSeries?.title || slug,
-        altTitles: sample.altTitles?.length ? sample.altTitles : existingSeries?.altTitles || [],
-        type: sample.type || existingSeries?.type || "Manga",
-        status: sample.status || existingSeries?.status || "Ongoing",
-        author: sample.author || existingSeries?.author || "Unknown",
-        artist: sample.artist || existingSeries?.artist || "",
+        title: existingSeries?.title || sample.title || slug,
+        normalizedTitle:
+          existingSeries?.normalizedTitle ||
+          sample.normalizedTitle ||
+          normalizeTitle(sample.title),
+        altTitles: mergedAltTitles,
+        type: existingSeries?.type || sample.type || "Manga",
+        status: existingSeries?.status || sample.status || "Ongoing",
+        author: existingSeries?.author || sample.author || "Unknown",
+        artist: existingSeries?.artist || sample.artist || "",
         rating: existingSeries?.rating ?? 4.7,
-        genres: sample.genres?.length ? sample.genres : existingSeries?.genres || [],
-        synopsis: sample.synopsis || existingSeries?.synopsis || "",
-        coverUrl: sample.coverUrl || existingSeries?.coverUrl || "",
+        genres:
+          existingSeries?.genres?.length > 0
+            ? existingSeries.genres
+            : sample.genres || [],
+        synopsis: existingSeries?.synopsis || sample.synopsis || "",
+        cover: bestCover,
+        coverUrl: bestCover,
         updatedAt: newestReleasedAt,
-        sourceName: sample.sourceName,
+        sourceName: existingSeries?.sourceName || sample.sourceName,
         ...(sample.mangadexId ? { mangadexId: sample.mangadexId } : {}),
         latestChapters,
       },

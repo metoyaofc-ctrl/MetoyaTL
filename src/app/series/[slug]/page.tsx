@@ -228,10 +228,27 @@ export default function SeriesDetailPage() {
         <ul className="divide-y divide-slate-100 dark:divide-surface-border">
           {sortedChapters.map((ch) => (
             <li key={ch.id}>
-              <Link href={`/read/${series.slug}/${ch.number}`} className="flex items-center justify-between gap-4 rounded-lg px-2 py-3 transition hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                  Chapter {ch.number} <span className="font-normal text-slate-500 dark:text-slate-400">— {ch.title}</span>
-                </p>
+              <Link
+                href={
+                  ch.source
+                    ? `/read/${series.slug}/${ch.number}?source=${encodeURIComponent(ch.source)}`
+                    : `/read/${series.slug}/${ch.number}`
+                }
+                className="flex items-center justify-between gap-4 rounded-lg px-2 py-3 transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                    Chapter {ch.number}{" "}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      — {ch.title}
+                    </span>
+                  </p>
+                  {ch.sourceName && (
+                    <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:border-surface-border dark:bg-surface-dark dark:text-slate-400">
+                      {ch.sourceName}
+                    </span>
+                  )}
+                </div>
                 <div className="flex shrink-0 items-center gap-1 text-xs text-slate-400">
                   <Clock className="h-3.5 w-3.5" />
                   {formatRelativeTime(ch.releasedAt)}

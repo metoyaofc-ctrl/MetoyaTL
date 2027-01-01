@@ -4,6 +4,8 @@ import { Flame, BookOpen, ScrollText } from "lucide-react";
 import { getSortedLatestUpdates } from "@/lib/mock-data";
 import { LatestUpdatesSection } from "@/components/LatestUpdatesSection";
 
+export const revalidate = 300;
+
 export default function HomePage() {
   const initialUpdates = getSortedLatestUpdates();
 

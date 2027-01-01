@@ -1,5 +1,5 @@
 import { logger } from "../logger.js";
-import { formatHttpError, parseChapterNumber, slugify } from "../utils.js";
+import { formatHttpError, normalizeTitle, parseChapterNumber, slugify } from "../utils.js";
 import {
   VORATOON_API,
   resolveVoratoonOrigin,
@@ -100,14 +100,18 @@ export async function fetchVoratoonLatest(limitSeries = 3) {
         }
 
         results.push({
+          source: "voratoon",
           sourceName: "Voratoon",
           slug: slugify(title),
           title,
+          normalizedTitle: normalizeTitle(title),
+          altTitles: [],
           type,
           status: series.data?.status || series.status || "Ongoing",
           author: series.data?.author || series.author || "Unknown",
           genres,
           synopsis,
+          cover: coverUrl,
           coverUrl,
           chapterNumber: parseChapterNumber(ch.index),
           chapterTitle: `Chapter ${ch.index}`,

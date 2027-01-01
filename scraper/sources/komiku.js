@@ -3,6 +3,7 @@ import {
   createHttpClient,
   detectCloudflareBlock,
   formatHttpError,
+  normalizeTitle,
   parseChapterNumber,
   slugify,
   withRetry,
@@ -132,13 +133,17 @@ export async function fetchKomikuLatest(limitSeries = 3) {
       for (const ch of pickedChapters) {
         const images = await fetchKomikuChapterImages(client, ch.chapterSlug);
         results.push({
+          source: "komiku",
           sourceName: "Komiku",
           slug: slugify(detail.title),
           title: detail.title,
+          normalizedTitle: normalizeTitle(detail.title),
+          altTitles: [],
           type: "Manga",
           status: "Ongoing",
           genres: detail.genres,
           synopsis: detail.synopsis,
+          cover: detail.coverUrl,
           coverUrl: detail.coverUrl,
           chapterNumber: ch.chapterNumber,
           chapterTitle: ch.chapterTitle,

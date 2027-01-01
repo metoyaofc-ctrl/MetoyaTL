@@ -72,6 +72,20 @@ export function slugify(text = "") {
     .replace(/(^-|-$)+/g, "");
 }
 
+/**
+ * Normalisasi judul lintas sumber untuk deduplikasi:
+ * huruf kecil, hapus diakritik & tanda baca, rapikan spasi ganda.
+ */
+export function normalizeTitle(text = "") {
+  return String(text ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function parseChapterNumber(raw = "") {
   const match = String(raw ?? "").match(/(\d+(?:\.\d+)?)/);
   return match ? Number(match[1]) : null;

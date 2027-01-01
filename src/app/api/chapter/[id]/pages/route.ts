@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminFirestore } from "@/lib/firebase-admin";
 
-const CACHE_TTL_MS = 12 * 60 * 1000; // 12 menit (baseUrl MangaDex@Home bersifat sementara)
+const CACHE_TTL_MS = 12 * 60 * 1000; // 12 menit
 const MANGADEX_API = process.env.MANGADEX_API_BASE || "https://api.mangadex.org";
 const MANGADEX_UA =
   "MetoyaTL-Reader/1.0 (+https://github.com/metoyaofc-ctrl/MetoyaTL)";
@@ -14,14 +14,16 @@ export async function GET(
 ) {
   const { id } = await context.params;
   const slug = request.nextUrl.searchParams.get("slug")?.trim() || "";
+  const chapterDocParam = request.nextUrl.searchParams.get("chapterDocId")?.trim() || "";
   const chapterParam = request.nextUrl.searchParams.get("chapter")?.trim() || "";
-  const chapterDocId = chapterParam ? chapterParam.replace(/\./g, "_") : "";
+  const chapterDocId =
+    chapterDocParam || (chapterParam ? chapterParam.replace(/\./g, "_") : "");
 
   const adminDb = getAdminFirestore();
   let chapterRef = null;
   let mangadexChapterId = id;
 
-  // 1. Cek cache & data chapter di Firestore (bila Admin SDK tersedia dan slug/chapter diberikan)
+  // 1. Cek cache & data chapter di Firestore
   if (adminDb && slug && chapterDocId) {
     chapterRef = adminDb
       .collection("series")
@@ -36,15 +38,22 @@ export async function GET(
         const storedImages = Array.isArray(data.images)
           ? data.images.filter((u: unknown): u is string => typeof u === "string" && u.length > 0)
           : [];
+        const storedDataSaver = Array.isArray(data.dataSaverImages)
+          ? data.dataSaverImages.filter(
+              (u: unknown): u is string => typeof u === "string" && u.length > 0
+            )
+          : [];
         const storedMdId =
           typeof data.mangadexChapterId === "string" && data.mangadexChapterId.trim()
             ? data.mangadexChapterId.trim()
             : "";
 
-        // Chapter non-MangaDex dengan daftar URL gambar statis di Firestore
+        // Chapter non-MangaDex dengan URL gambar statis di Firestore
         if (!storedMdId && storedImages.length > 0) {
           return NextResponse.json({
             images: storedImages,
+            data: storedImages,
+            dataSaver: storedDataSaver.length > 0 ? storedDataSaver : storedImages,
             cached: true,
             static: true,
             pagesFetchedAt: data.pagesFetchedAt || null,
@@ -55,12 +64,14 @@ export async function GET(
           mangadexChapterId = storedMdId;
         }
 
-        // Cek cache MangaDex@Home (valid < 12 menit)
+        // Cache MangaDex@Home valid < 12 menit
         if (storedImages.length > 0 && typeof data.pagesFetchedAt === "string") {
           const ageMs = Date.now() - Date.parse(data.pagesFetchedAt);
           if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < CACHE_TTL_MS) {
             return NextResponse.json({
               images: storedImages,
+              data: storedImages,
+              dataSaver: storedDataSaver.length > 0 ? storedDataSaver : storedImages,
               cached: true,
               pagesFetchedAt: data.pagesFetchedAt,
             });
@@ -72,7 +83,6 @@ export async function GET(
     }
   }
 
-  // Validasi ID MangaDex (UUID sederhana) sebelum memanggil endpoint eksternal
   const isUuid =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       mangadexChapterId
@@ -84,7 +94,7 @@ export async function GET(
     );
   }
 
-  // 2. Fetch fresh dari MangaDex@Home
+  // 2. Fetch fresh dari MangaDex@Home (kembalikan keduanya: `data` & `dataSaver`)
   try {
     const upstream = await fetch(`${MANGADEX_API}/at-home/server/${mangadexChapterId}`, {
       headers: {
@@ -117,20 +127,16 @@ export async function GET(
 
     const baseUrl = json.baseUrl;
     const hash = json.chapter?.hash;
-    const dataFiles = json.chapter?.data ?? [];
-    const dataSaverFiles = json.chapter?.dataSaver ?? [];
+    const dataUrls =
+      baseUrl && hash && Array.isArray(json.chapter?.data)
+        ? json.chapter.data.map((f) => `${baseUrl}/data/${hash}/${f}`)
+        : [];
+    const dataSaverUrls =
+      baseUrl && hash && Array.isArray(json.chapter?.dataSaver)
+        ? json.chapter.dataSaver.map((f) => `${baseUrl}/data-saver/${hash}/${f}`)
+        : [];
 
-    let images: string[] = [];
-    let quality: "data" | "data-saver" = "data";
-
-    if (baseUrl && hash && dataFiles.length > 0) {
-      images = dataFiles.map((file) => `${baseUrl}/data/${hash}/${file}`);
-      quality = "data";
-    } else if (baseUrl && hash && dataSaverFiles.length > 0) {
-      images = dataSaverFiles.map((file) => `${baseUrl}/data-saver/${hash}/${file}`);
-      quality = "data-saver";
-    }
-
+    const images = dataUrls.length > 0 ? dataUrls : dataSaverUrls;
     if (images.length === 0) {
       return NextResponse.json(
         { error: "Daftar halaman chapter kosong dari MangaDex@Home.", images: [] },
@@ -140,11 +146,15 @@ export async function GET(
 
     const pagesFetchedAt = new Date().toISOString();
 
-    // 3. Simpan cache ke Firestore jika Firebase Admin SDK tersedia
     if (chapterRef) {
       try {
         await chapterRef.set(
-          { images, pagesFetchedAt, pagesQuality: quality },
+          {
+            images,
+            dataSaverImages: dataSaverUrls,
+            pagesFetchedAt,
+            pagesQuality: dataUrls.length > 0 ? "data" : "data-saver",
+          },
           { merge: true }
         );
       } catch (err) {
@@ -154,7 +164,8 @@ export async function GET(
 
     return NextResponse.json({
       images,
-      quality,
+      data: dataUrls.length > 0 ? dataUrls : dataSaverUrls,
+      dataSaver: dataSaverUrls.length > 0 ? dataSaverUrls : dataUrls,
       cached: false,
       persisted: Boolean(chapterRef),
       pagesFetchedAt,
