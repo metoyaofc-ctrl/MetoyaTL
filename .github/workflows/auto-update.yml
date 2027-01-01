@@ -58,6 +58,8 @@ jobs:
           MANGADEX_PAGES_PER_RUN: ${{ secrets.MANGADEX_PAGES_PER_RUN || '1' }}
           ENABLE_BLOGGER: ${{ secrets.ENABLE_BLOGGER || 'true' }}
           BLOGGER_BASE_URL: ${{ secrets.BLOGGER_BASE_URL || 'https://metoya.blogspot.com' }}
+          ENABLE_THEMANGA: ${{ secrets.ENABLE_THEMANGA || 'true' }}
+          THEMANGA_BASE_URL: ${{ secrets.THEMANGA_BASE_URL || 'https://themanga.site' }}
           ENABLE_SHINIGAMI: ${{ secrets.ENABLE_SHINIGAMI || 'true' }}
           ENABLE_KOMIKU: ${{ secrets.ENABLE_KOMIKU || 'true' }}
           ENABLE_VORATOON: ${{ secrets.ENABLE_VORATOON || 'true' }}

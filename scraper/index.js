@@ -2,9 +2,10 @@ import "dotenv/config";
 import cron from "node-cron";
 import { logger } from "./logger.js";
 import { formatHttpError, getOptionalProxyConfig } from "./utils.js";
-import { initDatabase, upsertUpdates } from "./db.js";
+import { cleanupBloggerSeries, initDatabase, upsertUpdates } from "./db.js";
 import { fetchMangaDexLatest } from "./sources/mangadex.js";
 import { fetchBloggerMetoyaLatest } from "./sources/blogger-metoya.js";
+import { fetchTheMangaLatest } from "./sources/themanga.js";
 import { fetchShinigamiLatest } from "./sources/shinigami.js";
 import { fetchKomikuLatest } from "./sources/komiku.js";
 import { fetchVoratoonLatest } from "./sources/voratoon.js";
@@ -16,9 +17,10 @@ function isSourceEnabled(envFlagName) {
   const raw = process.env[envFlagName]?.trim().toLowerCase();
   if (raw === "false" || raw === "0") return false;
   if (raw === "true" || raw === "1") return true;
-  // Default aktif baik di lokal maupun di GitHub Actions (dengan fallback Scrapling)
   return true;
 }
+
+const skipCfSourcesInGha = isGitHubActions && !hasProxy;
 
 const SOURCES = [
   {
@@ -33,21 +35,31 @@ const SOURCES = [
     runner: () => fetchBloggerMetoyaLatest(),
   },
   {
-    name: "Shinigami",
-    enabled: isSourceEnabled("ENABLE_SHINIGAMI"),
-    reasonOff: "ENABLE_SHINIGAMI belum aktif & proxy belum diisi di GitHub Actions",
-    runner: () => fetchShinigamiLatest(Number(process.env.SHINIGAMI_MAX_SERIES || 3)),
+    name: "TheManga",
+    enabled: isSourceEnabled("ENABLE_THEMANGA"),
+    reasonOff: "ENABLE_THEMANGA diset false",
+    runner: () => fetchTheMangaLatest(Number(process.env.THEMANGA_MAX_SERIES || 5)),
   },
   {
     name: "Komiku",
     enabled: isSourceEnabled("ENABLE_KOMIKU"),
-    reasonOff: "ENABLE_KOMIKU belum aktif & proxy belum diisi di GitHub Actions",
+    reasonOff: "ENABLE_KOMIKU diset false",
     runner: () => fetchKomikuLatest(Number(process.env.KOMIKU_MAX_SERIES || 3)),
   },
   {
+    name: "Shinigami",
+    enabled: !skipCfSourcesInGha && isSourceEnabled("ENABLE_SHINIGAMI"),
+    reasonOff: skipCfSourcesInGha
+      ? "dilewati di GitHub Actions (tanpa proxy — hindari 403 IP datacenter)"
+      : "ENABLE_SHINIGAMI diset false",
+    runner: () => fetchShinigamiLatest(Number(process.env.SHINIGAMI_MAX_SERIES || 3)),
+  },
+  {
     name: "Voratoon",
-    enabled: isSourceEnabled("ENABLE_VORATOON"),
-    reasonOff: "ENABLE_VORATOON belum aktif & proxy belum diisi di GitHub Actions",
+    enabled: !skipCfSourcesInGha && isSourceEnabled("ENABLE_VORATOON"),
+    reasonOff: skipCfSourcesInGha
+      ? "dilewati di GitHub Actions (tanpa proxy — hindari Turnstile timeout)"
+      : "ENABLE_VORATOON diset false",
     runner: () => fetchVoratoonLatest(Number(process.env.VORATOON_MAX_SERIES || 3)),
   },
 ];
@@ -57,6 +69,14 @@ async function runCycle() {
     githubActions: isGitHubActions,
     proxyConfigured: hasProxy,
   });
+
+  // Pastikan entri lama "Maryoku Kare no Dark Elf" dari Blogger dibersihkan
+  try {
+    await cleanupBloggerSeries("maryoku kare no dark elf");
+  } catch (err) {
+    logger.warn("core", `Cleanup Blogger gagal (lanjut siklus): ${err.message}`);
+  }
+
   const collected = [];
 
   for (const source of SOURCES) {

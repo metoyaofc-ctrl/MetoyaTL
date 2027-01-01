@@ -132,29 +132,63 @@ export async function fetchKomikuLatest(limitSeries = 3) {
     const $ = cheerio.load(html);
     const pageTitle = $("title").text().trim();
 
-    const cards = $(".bge, .ls4, .ls2, .listupd .bsx, .bs, article");
-    if (detectCloudflareBlock(html, pageTitle) || cards.length === 0) {
-      throw Object.assign(new Error("Cloudflare atau 0 kartu komik di komiku.to"), {
+    // Ekstrak tiap item komik dari elemen induk yang memiliki heading h3
+    const seen = new Set();
+    $("h3").each((_, h3El) => {
+      if (seriesEntries.length >= limitSeries) return false;
+      const h3 = $(h3El);
+      const title = h3.text().replace(/\s+/g, " ").trim();
+      if (!title || title.length < 2) return;
+
+      let container = h3.parent();
+      for (let i = 0; i < 3; i++) {
+        if (!container.length) break;
+        if (container.find("a[href]").length > 0 && container.find("img").length > 0) {
+          break;
+        }
+        container = container.parent();
+      }
+      const card = container.length ? container : h3.parent();
+      const href = card.find("a[href]").first().attr("href") || "";
+      if (!href) return;
+
+      const fullUrl = href.startsWith("http") ? href : new URL(href, SITE_BASE).toString();
+      if (seen.has(fullUrl)) return;
+      seen.add(fullUrl);
+
+      const cardText = card.text().replace(/\s+/g, " ");
+      const chMatch = cardText.match(/(?:ch\.?|chapter)\s*\d+(?:\.\d+)?/i);
+      const typeMatch = cardText.match(/\b(manga|manhwa|manhua|komik)\b/i);
+      const rawType = typeMatch ? typeMatch[1].toLowerCase() : "manga";
+      const type =
+        rawType === "manhwa" ? "Manhwa" : rawType === "manhua" ? "Manhua" : "Manga";
+
+      const coverUrl = (
+        card.find("img[src*='image.komiku.to'], img[data-src*='image.komiku.to']").first().attr("data-src") ||
+        card.find("img[src*='image.komiku.to'], img[data-src*='image.komiku.to']").first().attr("src") ||
+        card.find("img").first().attr("data-src") ||
+        card.find("img").first().attr("src") ||
+        ""
+      ).trim();
+
+      seriesEntries.push({
+        title,
+        url: fullUrl,
+        coverUrl: coverUrl.startsWith("http")
+          ? coverUrl
+          : coverUrl
+          ? new URL(coverUrl, SITE_BASE).toString()
+          : "",
+        chapterText: chMatch ? chMatch[0] : "",
+        type,
+      });
+    });
+
+    if (detectCloudflareBlock(html, pageTitle) || seriesEntries.length === 0) {
+      throw Object.assign(new Error("Cloudflare atau 0 item h3 di komiku.to"), {
         response: { status: 403 },
       });
     }
-
-    cards.each((_, el) => {
-      if (seriesEntries.length >= limitSeries) return false;
-      const node = $(el);
-      const href =
-        node.find(".kan a").eq(0).attr("href") || node.find("a").first().attr("href") || "";
-      if (!href || href.includes("/chapter")) return;
-      const fullUrl = href.startsWith("http") ? href : new URL(href, SITE_BASE).toString();
-      const coverUrl = (
-        node.find("img").first().attr("data-src") ||
-        node.find("img").first().attr("src") ||
-        ""
-      ).trim();
-      if (!seriesEntries.some((s) => s.url === fullUrl)) {
-        seriesEntries.push({ url: fullUrl, coverUrl });
-      }
-    });
   } catch (err) {
     if (shouldFallbackToScrapling(err)) {
       usedScrapling = true;

@@ -86,6 +86,17 @@ async function buildDeduplicationIndex() {
   return byNorm;
 }
 
+function existsDataCheckNeedsUpdate(existingData, chapterPayload, item) {
+  if (!existingData) return true;
+  if (item?.forceMetadataSync) return true;
+  if (chapterPayload.mangadexChapterId && !existingData.mangadexChapterId) return true;
+  if (!existingData.source) return true;
+  if (Array.isArray(chapterPayload.images) && chapterPayload.images.length > 0 && (!Array.isArray(existingData.images) || existingData.images.length === 0)) {
+    return true;
+  }
+  return false;
+}
+
 function findMatchingSlug(sample, byNorm) {
   const candidates = [
     sample.normalizedTitle || normalizeTitle(sample.title),
@@ -237,32 +248,15 @@ export async function upsertUpdates(items) {
     for (let i = 0; i < pendingWrites.length; i++) {
       const { chapterRef, chapterPayload } = pendingWrites[i];
       const existingData = existingSnaps[i]?.exists ? existingSnaps[i].data() : null;
-      if (existingData) {
-        const needsMdId =
-          chapterPayload.mangadexChapterId && !existingData.mangadexChapterId;
-        const needsSource = !existingData.source;
-        if (needsMdId || needsSource) {
-          batch.set(
-            chapterRef,
-            {
-              ...(needsMdId ? { mangadexChapterId: chapterPayload.mangadexChapterId } : {}),
-              ...(needsSource ? { source: chapterPayload.source } : {}),
-            },
-            { merge: true }
-          );
-          ops++;
-          saved++;
-          await commitIfFull();
-        } else {
-          skipped++;
-        }
-        continue;
+      const item = group[i];
+      if (existsDataCheckNeedsUpdate(existingData, chapterPayload, item)) {
+        batch.set(chapterRef, chapterPayload, { merge: true });
+        ops++;
+        saved++;
+        await commitIfFull();
+      } else {
+        skipped++;
       }
-
-      batch.set(chapterRef, chapterPayload, { merge: true });
-      ops++;
-      saved++;
-      await commitIfFull();
     }
 
     const latestChapters = Array.from(latestMap.values())
@@ -291,8 +285,12 @@ export async function upsertUpdates(items) {
           sample.normalizedTitle ||
           normalizeTitle(sample.title),
         altTitles: mergedAltTitles,
-        type: existingSeries?.type || sample.type || "Manga",
-        language: existingSeries?.language || sample.language || "INA",
+        type: sample.forceMetadataSync
+          ? sample.type || existingSeries?.type || "Manga"
+          : existingSeries?.type || sample.type || "Manga",
+        language: sample.forceMetadataSync
+          ? sample.language || existingSeries?.language || "INA"
+          : existingSeries?.language || sample.language || "INA",
         status: existingSeries?.status || sample.status || "Ongoing",
         author: existingSeries?.author || sample.author || "Unknown",
         artist: existingSeries?.artist || sample.artist || "",
@@ -316,4 +314,75 @@ export async function upsertUpdates(items) {
   }
 
   return { saved, skipped };
+}
+
+/**
+ * Hapus entri lama bersumber `blogger` untuk seri tertentu (mis. Maryoku Kare no Dark Elf
+ * yang sudah dipindahkan sepenuhnya ke MangaDex) agar tidak ada data ganda di Firestore.
+ */
+export async function cleanupBloggerSeries(normalizedTargetTitle) {
+  const normTarget = normalizeTitle(normalizedTargetTitle);
+  if (!firestore || !normTarget) {
+    logger.info("db:dry-run", `Akan membersihkan entri Blogger untuk "${normalizedTargetTitle}" (skip di dry-run).`);
+    return { deletedChapters: 0, deletedSeries: 0 };
+  }
+
+  let deletedChapters = 0;
+  let deletedSeries = 0;
+
+  const snap = await firestore
+    .collection("series")
+    .select("slug", "title", "normalizedTitle", "sourceName")
+    .get();
+
+  for (const sDoc of snap.docs) {
+    const data = sDoc.data() || {};
+    const docNorm = data.normalizedTitle || normalizeTitle(data.title || sDoc.id);
+    if (!docNorm.includes(normTarget)) continue;
+
+    const chSnap = await sDoc.ref.collection("chapters").get();
+    const bloggerRefs = [];
+    let nonBloggerCount = 0;
+
+    for (const cDoc of chSnap.docs) {
+      const c = cDoc.data() || {};
+      const src = String(c.source || c.sourceName || "").toLowerCase();
+      if (src.includes("blogger") || src.includes("metoya blog")) {
+        bloggerRefs.push(cDoc.ref);
+      } else {
+        nonBloggerCount++;
+      }
+    }
+
+    if (bloggerRefs.length > 0) {
+      let batch = firestore.batch();
+      let ops = 0;
+      for (const ref of bloggerRefs) {
+        batch.delete(ref);
+        ops++;
+        deletedChapters++;
+        if (ops >= 400) {
+          await batch.commit();
+          batch = firestore.batch();
+          ops = 0;
+        }
+      }
+      if (ops > 0) await batch.commit();
+    }
+
+    // Hapus dokumen seri lama hanya bila 100% berasal dari Blogger dan tidak ada chapter sumber lain
+    const isBloggerSeries = String(data.sourceName || "").toLowerCase().includes("metoya blog");
+    if (nonBloggerCount === 0 && isBloggerSeries) {
+      await sDoc.ref.delete();
+      deletedSeries++;
+    }
+  }
+
+  if (deletedChapters > 0 || deletedSeries > 0) {
+    logger.info("db", `Pembersihan Blogger untuk "${normalizedTargetTitle}" selesai.`, {
+      deletedChapters,
+      deletedSeries,
+    });
+  }
+  return { deletedChapters, deletedSeries };
 }

@@ -20,6 +20,9 @@ const DEFAULT_ALLOWED = [
   "bp.blogspot.com",
   "blogger.googleusercontent.com",
   "googleusercontent.com",
+  "themanga.site",
+  "cdn.themanga.site",
+  "img.themanga.web.id",
 ];
 
 function getAllowedHosts(): string[] {

@@ -16,6 +16,11 @@ const MANGA_PAGE_LIMIT = Number(process.env.MANGADEX_PAGE_LIMIT || 100);
 const PAGES_PER_RUN = Number(process.env.MANGADEX_PAGES_PER_RUN || 5);
 const SLEEP_MS = 250;
 
+// Judul yang selalu disinkronkan di setiap siklus (tanpa menunggu giliran kursor offset)
+const PINNED_MANGA_IDS = [
+  "a76b6b97-e434-40d6-b7c5-6026d22986d6", // Maryoku Kare no Dark Elf (Metoya Translation)
+];
+
 function inferSeriesType(originalLanguage) {
   if (originalLanguage === "ko") return "Manhwa";
   if (originalLanguage === "zh" || originalLanguage === "zh-hk") return "Manhua";
@@ -210,6 +215,76 @@ export async function fetchMangaDexLatest() {
   let completedFullScan = false;
   let skippedZeroIdSeries = 0;
   let totalRejectedNonId = 0;
+  const processedMangaIds = new Set();
+
+  // 0. Sinkronkan PINNED_MANGA_IDS terlebih dahulu di setiap siklus
+  for (const pinnedId of PINNED_MANGA_IDS) {
+    try {
+      const spPin = new URLSearchParams();
+      spPin.append("includes[]", "cover_art");
+      spPin.append("includes[]", "author");
+      spPin.append("includes[]", "artist");
+
+      const pinRes = await withRetry(
+        () => client.get(`/manga/${pinnedId}?${spPin.toString()}`),
+        3,
+        2000,
+        (err, waitMs, attempt) => {
+          logger.warn(
+            "MangaDex API",
+            `Retry #${attempt} pinned manga ${pinnedId} setelah ${Math.round(waitMs / 1000)}s: ${formatHttpError(err)}`
+          );
+        }
+      );
+      const rawPinned = pinRes.data?.data;
+      if (!rawPinned) continue;
+
+      const meta = await extractMangaMetadata(client, rawPinned);
+      const feed = await fetchAllIndonesianChapters(client, meta.mangadexId);
+      totalRejectedNonId += feed.rejectedNonId;
+      processedMangaIds.add(meta.mangadexId);
+
+      logger.info(
+        "MangaDex API",
+        `Pinned "${meta.title}" (${meta.mangadexId}) — ${feed.chapters.length} chapter Bahasa Indonesia.`
+      );
+
+      for (const ch of feed.chapters) {
+        results.push({
+          source: "mangadex",
+          sourceName: "MangaDex",
+          mangadexId: meta.mangadexId,
+          mangadexChapterId: ch.mangadexChapterId,
+          translatedLanguage: "id",
+          slug: slugify(meta.title),
+          title: meta.title,
+          normalizedTitle: meta.normalizedTitle,
+          altTitles: meta.altTitles,
+          type: meta.type,
+          language: "INA",
+          status: meta.status,
+          author: meta.author,
+          artist: meta.artist,
+          genres: meta.genres,
+          synopsis: meta.synopsis,
+          cover: meta.cover,
+          coverUrl: meta.coverUrl,
+          refreshCover: true,
+          forceMetadataSync: true,
+          chapterNumber: ch.chapterNumber,
+          chapterTitle: ch.chapterTitle,
+          releasedAt: ch.releasedAt,
+          sourceUrl: ch.sourceUrl,
+        });
+      }
+      await sleep(SLEEP_MS);
+    } catch (err) {
+      logger.warn(
+        "MangaDex API",
+        `Gagal sinkronisasi pinned manga ${pinnedId}: ${formatHttpError(err)}`
+      );
+    }
+  }
 
   for (let pageIdx = 0; pageIdx < pagesToProcess; pageIdx++) {
     const sp = new URLSearchParams();
@@ -257,6 +332,8 @@ export async function fetchMangaDexLatest() {
     );
 
     for (const rawManga of mangaList) {
+      if (processedMangaIds.has(rawManga.id)) continue;
+      processedMangaIds.add(rawManga.id);
       const meta = await extractMangaMetadata(client, rawManga);
       let chapters = [];
       try {

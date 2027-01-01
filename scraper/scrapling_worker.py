@@ -2,7 +2,7 @@
 """
 Scrapling companion worker untuk sumber non-MangaDex (komiku, voratoon, shinigami).
 Menerima argumen:
-  --source  komiku | voratoon | shinigami
+  --source  komiku | voratoon | shinigami | themanga
   --mode    list | detail | pages
   --url     URL target
 
@@ -243,39 +243,98 @@ def extract_json_payload(source, mode, base_url, fetch_result):
         return result
 
     # mode == "list"
-    cards = doc.css(".bge, .page-item-detail, .listupd .bsx, .bs, .uta, article")
     items = []
     seen_urls = set()
-    for card in cards:
-        link_el = card.css_first(".kan a") or card.css_first("a")
-        if not link_el:
-            continue
-        href = link_el.attrib.get("href") or ""
-        if not href:
-            continue
-        full_url = urljoin(base_url, href)
-        if full_url in seen_urls:
-            continue
-        seen_urls.add(full_url)
 
-        title_el = card.css_first("h3, h4, .tt, .post-title a, .luf h4")
-        title = clean_text(
-            (title_el.text if title_el else "") or link_el.attrib.get("title") or ""
-        )
-        img_el = card.css_first("img")
-        cover = ""
-        if img_el:
-            cover = (
-                img_el.attrib.get("data-src") or img_el.attrib.get("src") or ""
-            ).split("?")[0].strip()
+    if source == "komiku":
+        # Ekstrak tiap item komik dari elemen induk yang memiliki heading h3
+        for h3 in doc.css("h3"):
+            title = clean_text(h3.text)
+            if not title or len(title) < 2:
+                continue
+            parent = h3.parent
+            card = parent
+            for _ in range(3):
+                if card is None:
+                    break
+                if card.css_first("a[href]") and card.css_first("img"):
+                    break
+                card = card.parent
+            container = card or parent or h3
+            link_el = container.css_first("a[href]")
+            if not link_el:
+                continue
+            href = link_el.attrib.get("href") or ""
+            if not href:
+                continue
+            full_url = urljoin(base_url, href)
+            if full_url in seen_urls:
+                continue
+            seen_urls.add(full_url)
 
-        items.append(
-            {
-                "title": title,
-                "url": full_url,
-                "coverUrl": urljoin(base_url, cover) if cover else "",
-            }
+            card_text = clean_text(container.text)
+            ch_match = re.search(r"(?:ch\.?|chapter)\s*\d+(?:\.\d+)?", card_text, re.I)
+            ch_text = ch_match.group(0) if ch_match else ""
+            type_match = re.search(r"\b(manga|manhwa|manhua|komik)\b", card_text, re.I)
+            raw_type = type_match.group(1).capitalize() if type_match else "Manga"
+            if raw_type == "Komik":
+                raw_type = "Manga"
+
+            img_el = container.css_first("img")
+            cover = ""
+            if img_el:
+                cover = (
+                    img_el.attrib.get("data-src") or img_el.attrib.get("src") or ""
+                ).split("?")[0].strip()
+
+            items.append(
+                {
+                    "title": title,
+                    "url": full_url,
+                    "coverUrl": urljoin(base_url, cover) if cover else "",
+                    "chapterText": ch_text,
+                    "type": raw_type,
+                }
+            )
+    else:
+        cards = doc.css(
+            ".bge, .page-item-detail, .listupd .bsx, .bs, .uta, article, a[href*='/manga/']"
         )
+        for card in cards:
+            link_el = card if card.tag == "a" else (card.css_first(".kan a") or card.css_first("a"))
+            if not link_el:
+                continue
+            href = link_el.attrib.get("href") or ""
+            if not href or "/chapter" in href:
+                continue
+            full_url = urljoin(base_url, href)
+            if full_url in seen_urls:
+                continue
+            seen_urls.add(full_url)
+
+            title_el = card.css_first("h3, h4, .tt, .post-title a, .luf h4") if card.tag != "a" else None
+            title = clean_text(
+                (title_el.text if title_el else "")
+                or link_el.attrib.get("title")
+                or (card.text if card.tag == "a" else "")
+                or ""
+            )
+            if not title or len(title) < 2:
+                continue
+            img_el = card.css_first("img")
+            cover = ""
+            if img_el:
+                cover = (
+                    img_el.attrib.get("data-src") or img_el.attrib.get("src") or ""
+                ).split("?")[0].strip()
+
+            items.append(
+                {
+                    "title": title,
+                    "url": full_url,
+                    "coverUrl": urljoin(base_url, cover) if cover else "",
+                }
+            )
 
     result["items"] = items
     if not items:
@@ -286,7 +345,7 @@ def extract_json_payload(source, mode, base_url, fetch_result):
 def main():
     parser = argparse.ArgumentParser(description="MetoyaTL Scrapling worker")
     parser.add_argument(
-        "--source", required=True, choices=["komiku", "voratoon", "shinigami"]
+        "--source", required=True, choices=["komiku", "voratoon", "shinigami", "themanga"]
     )
     parser.add_argument("--mode", required=True, choices=["list", "detail", "pages"])
     parser.add_argument("--url", required=True)
