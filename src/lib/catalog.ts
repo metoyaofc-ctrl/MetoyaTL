@@ -227,17 +227,19 @@ export function mergeDuplicateNovels(items: Series[]): Series[] {
 
   for (const item of items) {
     if (!isNovelSeries(item)) continue;
-    const baseTitle = stripNovelSuffixes(item.title);
-    const key = normalizeNovelBaseTitle(item.title) || item.slug;
+    const baseTitle = stripNovelSuffixes(
+      item.title.replace(/\s*\(\s*(?:Indonesian|English)\s*Ver\.?\s*\)\s*/gi, " ")
+    );
+    const langKey = (item.language || "INA").toUpperCase();
+    const key = `${normalizeNovelBaseTitle(baseTitle) || item.slug}::${langKey}`;
     const volInfo = extractVolumeInfo(item.title);
 
     if (!map.has(key)) {
       map.set(key, {
         ...item,
-        title: baseTitle,
-        normalizedTitle: key,
+        normalizedTitle: normalizeNovelBaseTitle(baseTitle) || item.slug,
         chapters: [...item.chapters],
-        altTitles: item.title !== baseTitle ? [item.title, ...item.altTitles] : [...item.altTitles],
+        altTitles: [...item.altTitles],
       });
       continue;
     }

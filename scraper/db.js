@@ -63,9 +63,32 @@ export async function saveSyncCursor(docId = "mangadex_sync", state = {}) {
   return payload;
 }
 
+function stripVerSuffixForDedup(title = "") {
+  return String(title || "")
+    .replace(/\s*\(\s*(?:Indonesian|English)\s*Ver\.?\s*\)\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getLangKey(rawLang = "") {
+  return String(rawLang || "INA").toUpperCase() === "ENG" ? "ENG" : "INA";
+}
+
+function isFieldLocked(existingSeries, fieldName) {
+  if (!existingSeries) return false;
+  if (existingSeries.manualOverride === true && (fieldName === "title" || fieldName === "cover" || fieldName === "coverUrl")) {
+    return true;
+  }
+  if (Array.isArray(existingSeries.lockedFields)) {
+    return existingSeries.lockedFields.includes(fieldName);
+  }
+  return false;
+}
+
 /**
- * Bangun indeks deduplikasi judul dari koleksi `series` di Firestore
- * berdasarkan `normalizedTitle` atau irisan `altTitles`.
+ * Bangun indeks deduplikasi judul dari koleksi `series` di Firestore.
+ * - Komik: dicocokkan berdasarkan `normalizedTitle` atau irisan `altTitles`
+ * - Novel: dicocokkan berdasarkan pasangan `(normalizedTitle, language)` agar INA & ENG tidak saling menimpa
  */
 async function buildDeduplicationIndex() {
   const byNorm = new Map();
@@ -73,18 +96,29 @@ async function buildDeduplicationIndex() {
 
   const snap = await firestore
     .collection("series")
-    .select("slug", "title", "normalizedTitle", "altTitles")
+    .select("slug", "title", "normalizedTitle", "altTitles", "type", "language")
     .get();
 
   snap.forEach((doc) => {
     const d = doc.data() || {};
-    const primaryNorm = d.normalizedTitle || normalizeTitle(d.title || doc.id);
-    if (primaryNorm) byNorm.set(primaryNorm, doc.id);
+    const isNovel = String(d.type || "").toLowerCase() === "novel";
+    const lang = getLangKey(d.language);
+    const primaryNorm = isNovel
+      ? d.normalizedTitle || normalizeNovelBaseTitle(stripVerSuffixForDedup(d.title || doc.id))
+      : d.normalizedTitle || normalizeTitle(d.title || doc.id);
+
+    if (primaryNorm) {
+      const key = isNovel ? `${primaryNorm}::${lang}` : primaryNorm;
+      byNorm.set(key, doc.id);
+    }
     if (Array.isArray(d.altTitles)) {
       for (const alt of d.altTitles) {
-        const altNorm = normalizeTitle(alt);
-        if (altNorm && !byNorm.has(altNorm)) {
-          byNorm.set(altNorm, doc.id);
+        const altNorm = isNovel
+          ? normalizeNovelBaseTitle(stripVerSuffixForDedup(alt))
+          : normalizeTitle(alt);
+        if (altNorm) {
+          const key = isNovel ? `${altNorm}::${lang}` : altNorm;
+          if (!byNorm.has(key)) byNorm.set(key, doc.id);
         }
       }
     }
@@ -182,30 +216,50 @@ function pickBestCover(group, existingSeries) {
 
 function findMatchingSlug(sample, byNorm) {
   const isNovel = String(sample.type || "").toLowerCase() === "novel";
+  const lang = getLangKey(sample.language);
   const baseNorm = isNovel
-    ? normalizeNovelBaseTitle(sample.title)
+    ? sample.normalizedTitle || normalizeNovelBaseTitle(stripVerSuffixForDedup(sample.title))
     : sample.normalizedTitle || normalizeTitle(sample.title);
 
   const candidates = [
     baseNorm,
-    sample.normalizedTitle || normalizeTitle(sample.title),
+    isNovel
+      ? normalizeNovelBaseTitle(stripVerSuffixForDedup(sample.title))
+      : normalizeTitle(sample.title),
     ...(Array.isArray(sample.altTitles)
-      ? sample.altTitles.map((t) => (isNovel ? normalizeNovelBaseTitle(t) : normalizeTitle(t)))
+      ? sample.altTitles.map((t) =>
+          isNovel ? normalizeNovelBaseTitle(stripVerSuffixForDedup(t)) : normalizeTitle(t)
+        )
       : []),
   ].filter(Boolean);
 
   for (const key of candidates) {
-    if (byNorm.has(key)) return byNorm.get(key);
+    const lookup = isNovel ? `${key}::${lang}` : key;
+    if (byNorm.has(lookup)) return byNorm.get(lookup);
   }
-  return isNovel ? slugify(stripNovelSuffixes(sample.title)) : sample.slug || slugify(sample.title);
+  return sample.slug || (isNovel ? slugify(stripNovelSuffixes(sample.title)) : slugify(sample.title));
+}
+
+function seriesMetadataUnchanged(existingSeries, nextPayload) {
+  if (!existingSeries) return false;
+  if (existingSeries.title !== nextPayload.title) return false;
+  if (existingSeries.language !== nextPayload.language) return false;
+  if ((existingSeries.cover || "") !== (nextPayload.cover || "")) return false;
+  if ((existingSeries.status || "") !== (nextPayload.status || "")) return false;
+  if ((existingSeries.synopsis || "") !== (nextPayload.synopsis || "")) return false;
+  if ((existingSeries.author || "") !== (nextPayload.author || "")) return false;
+  if ((existingSeries.artist || "") !== (nextPayload.artist || "")) return false;
+  if (JSON.stringify(existingSeries.genres || []) !== JSON.stringify(nextPayload.genres || [])) return false;
+  if (JSON.stringify(existingSeries.volumes || []) !== JSON.stringify(nextPayload.volumes || [])) return false;
+  return true;
 }
 
 /**
- * Deduplikasi lintas sumber (MangaDex, Shinigami, Komiku, Voratoon) & batch upsert:
- * - Mencocokkan berdasarkan `normalizedTitle` atau irisan `altTitles`
- * - Menggabungkan judul yang sama ke satu dokumen `series/{slug}`
- * - Menyimpan chapter per sumber (`source`: mangadex | shinigami | komiku | voratoon)
- *   agar reader & detail page bisa memilih mirror chapter tanpa kartu kembar
+ * Deduplikasi lintas sumber (MangaDex, Shinigami, Komiku, Voratoon, Blogger) & batch upsert:
+ * - Komik: mencocokkan berdasarkan `normalizedTitle` atau irisan `altTitles`
+ * - Novel: mencocokkan berdasarkan kombinasi `(normalizedTitle, language)` agar INA & ENG tidak menimpa
+ * - Mendukung record indeks statis (`isSeedIndex: true`) dengan hierarki `volumes[]` lengkap
+ * - Menghormati `manualOverride` / `lockedFields` agar field terkunci tidak tertimpa
  */
 export async function upsertUpdates(items) {
   let saved = 0;
@@ -216,9 +270,16 @@ export async function upsertUpdates(items) {
 
   for (const item of items) {
     const sourceKey = (item.source || slugify(item.sourceName || "unknown")).toLowerCase();
+    const isNovel = String(item.type || "").toLowerCase() === "novel";
+    const lang = getLangKey(item.language);
     const matchedSlug = findMatchingSlug(item, dedupIndex);
-    const norm = item.normalizedTitle || normalizeTitle(item.title);
-    if (norm && !dedupIndex.has(norm)) dedupIndex.set(norm, matchedSlug);
+    const norm = isNovel
+      ? item.normalizedTitle || normalizeNovelBaseTitle(stripVerSuffixForDedup(item.title))
+      : item.normalizedTitle || normalizeTitle(item.title);
+    if (norm) {
+      const idxKey = isNovel ? `${norm}::${lang}` : norm;
+      if (!dedupIndex.has(idxKey)) dedupIndex.set(idxKey, matchedSlug);
+    }
 
     if (!bySlug.has(matchedSlug)) bySlug.set(matchedSlug, []);
     bySlug.get(matchedSlug).push({
@@ -230,18 +291,22 @@ export async function upsertUpdates(items) {
   }
 
   for (const [slug, group] of bySlug.entries()) {
-    const sample = group[0];
+    const seedItem = group.find((g) => g.isSeedIndex);
+    const chapterItems = group.filter((g) => !g.isSeedIndex);
+    const sample = seedItem || group[0];
 
     if (!firestore) {
-      logger.info("db:dry-run", `Siap index: ${sample.title} (${sample.type})`, {
+      logger.info("db:dry-run", `Siap index: ${sample.title} (${sample.type}, ${sample.language || "INA"})`, {
         source: sample.source,
         slug,
         normalizedTitle: sample.normalizedTitle,
-        chapters: group.length,
+        isSeedIndex: Boolean(seedItem),
+        volumes: seedItem?.volumes?.length ?? 0,
+        chapters: chapterItems.length,
         hasCover: Boolean(sample.cover || sample.coverUrl),
         genres: sample.genres?.length ?? 0,
       });
-      saved += group.length;
+      saved += chapterItems.length + (seedItem ? 1 : 0);
       continue;
     }
 
@@ -267,7 +332,7 @@ export async function upsertUpdates(items) {
 
     const pendingWrites = [];
 
-    for (const item of group) {
+    for (const item of chapterItems) {
       const numId = String(item.chapterNumber).replace(/\./g, "_");
       // Pisahkan dokumen chapter per sumber agar mirror tidak saling menimpa
       const chapterDocId =
@@ -348,7 +413,7 @@ export async function upsertUpdates(items) {
     for (let i = 0; i < pendingWrites.length; i++) {
       const { chapterRef, chapterPayload } = pendingWrites[i];
       const existingData = existingSnaps[i]?.exists ? existingSnaps[i].data() : null;
-      const item = group[i];
+      const item = chapterItems[i];
       if (existsDataCheckNeedsUpdate(existingData, chapterPayload, item)) {
         batch.set(chapterRef, chapterPayload, { merge: true });
         ops++;
@@ -363,56 +428,88 @@ export async function upsertUpdates(items) {
       .sort((a, b) => Number(b.number) - Number(a.number))
       .slice(0, 3);
 
-    const bestCover = pickBestCover(group, existingSeries);
+    const bestCover =
+      isFieldLocked(existingSeries, "cover") || isFieldLocked(existingSeries, "coverUrl")
+        ? existingSeries?.cover || existingSeries?.coverUrl || ""
+        : pickBestCover(group, existingSeries);
+
+    const finalTitle = isFieldLocked(existingSeries, "title")
+      ? existingSeries?.title || sample.title || slug
+      : seedItem
+      ? seedItem.title
+      : existingSeries?.title || sample.title || slug;
+
     const isNovelSeries =
       String(sample.forceMetadataSync ? sample.type : existingSeries?.type || sample.type || "").toLowerCase() ===
       "novel";
+
+    // Gabungkan volume seed (jika ada) + chapter dari feed post
+    const baseVolumes = seedItem?.volumes || existingSeries?.volumes || [];
     const volumesPayload = isNovelSeries
       ? buildNovelVolumesHierarchy(
-          existingSeries?.volumes,
+          baseVolumes,
           pendingWrites.map((w) => w.chapterPayload)
         )
       : undefined;
 
-    batch.set(
-      seriesRef,
-      {
-        id: slug,
-        slug,
-        title: existingSeries?.title || sample.title || slug,
-        normalizedTitle:
-          existingSeries?.normalizedTitle ||
-          sample.normalizedTitle ||
-          (isNovelSeries ? normalizeNovelBaseTitle(sample.title) : normalizeTitle(sample.title)),
-        altTitles: mergedAltTitles,
-        type: sample.forceMetadataSync
-          ? sample.type || existingSeries?.type || "Manga"
-          : existingSeries?.type || sample.type || "Manga",
-        language: sample.forceMetadataSync
-          ? sample.language || existingSeries?.language || "INA"
-          : existingSeries?.language || sample.language || "INA",
-        status: existingSeries?.status || sample.status || "Ongoing",
-        author: existingSeries?.author || sample.author || "Unknown",
-        artist: existingSeries?.artist || sample.artist || "",
-        rating: existingSeries?.rating ?? 4.7,
-        genres:
-          existingSeries?.genres?.length > 0
-            ? existingSeries.genres
-            : sample.genres || [],
-        synopsis: existingSeries?.synopsis || sample.synopsis || "",
-        cover: bestCover,
-        coverUrl: bestCover,
-        updatedAt: newestReleasedAt,
-        source: existingSeries?.source || sample.source || "unknown",
-        sourceName: existingSeries?.sourceName || sample.sourceName,
-        ...(sample.mangadexId ? { mangadexId: sample.mangadexId } : {}),
-        latestChapters,
-        ...(volumesPayload ? { volumes: volumesPayload } : {}),
-      },
-      { merge: true }
-    );
-    ops++;
-    await batch.commit();
+    const seriesPayload = {
+      id: slug,
+      slug,
+      title: finalTitle,
+      normalizedTitle:
+        existingSeries?.normalizedTitle ||
+        sample.normalizedTitle ||
+        (isNovelSeries ? normalizeNovelBaseTitle(finalTitle) : normalizeTitle(finalTitle)),
+      altTitles: mergedAltTitles,
+      type: sample.forceMetadataSync
+        ? sample.type || existingSeries?.type || "Manga"
+        : existingSeries?.type || sample.type || "Manga",
+      language: sample.forceMetadataSync
+        ? sample.language || existingSeries?.language || "INA"
+        : existingSeries?.language || sample.language || "INA",
+      status: seedItem?.status || existingSeries?.status || sample.status || "Ongoing",
+      author: seedItem?.author || existingSeries?.author || sample.author || "Unknown",
+      artist: seedItem?.artist || existingSeries?.artist || sample.artist || "",
+      ...(seedItem?.translator || existingSeries?.translator
+        ? { translator: seedItem?.translator || existingSeries?.translator }
+        : {}),
+      ...(seedItem?.sourceLabel || existingSeries?.sourceLabel
+        ? { sourceLabel: seedItem?.sourceLabel || existingSeries?.sourceLabel }
+        : {}),
+      ...(seedItem?.sourceUrl || existingSeries?.sourceUrl
+        ? { sourceUrl: seedItem?.sourceUrl || existingSeries?.sourceUrl }
+        : {}),
+      rating: existingSeries?.rating ?? 4.7,
+      genres:
+        seedItem?.genres?.length > 0
+          ? seedItem.genres
+          : existingSeries?.genres?.length > 0
+          ? existingSeries.genres
+          : sample.genres || [],
+      synopsis:
+        seedItem?.synopsis || existingSeries?.synopsis || sample.synopsis || "",
+      cover: bestCover,
+      coverUrl: bestCover,
+      updatedAt: newestReleasedAt,
+      source: existingSeries?.source || sample.source || "unknown",
+      sourceName: existingSeries?.sourceName || sample.sourceName,
+      ...(sample.mangadexId ? { mangadexId: sample.mangadexId } : {}),
+      latestChapters,
+      ...(volumesPayload ? { volumes: volumesPayload } : {}),
+    };
+
+    const shouldWriteSeries =
+      ops > 0 || !seriesMetadataUnchanged(existingSeriesSnap.exists ? existingSeries : null, seriesPayload);
+
+    if (shouldWriteSeries) {
+      batch.set(seriesRef, seriesPayload, { merge: true });
+      ops++;
+      if (seedItem) saved++;
+    } else if (seedItem) {
+      skipped++;
+    }
+
+    if (ops > 0) await batch.commit();
   }
 
   return { saved, skipped };

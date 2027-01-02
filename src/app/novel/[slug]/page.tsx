@@ -366,12 +366,7 @@ export default function NovelDetailPage() {
                           className="flex items-center justify-between gap-4 rounded-lg px-2.5 py-2.5 transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
                         >
                           <p className="truncate text-sm font-medium text-slate-900 dark:text-white">
-                            Chapter {ch.number}{" "}
-                            {ch.title && ch.title !== `Chapter ${ch.number}` && (
-                              <span className="font-normal text-slate-500 dark:text-slate-400">
-                                — {ch.title}
-                              </span>
-                            )}
+                            {ch.title || `Chapter ${ch.number}`}
                           </p>
                           <div className="flex shrink-0 items-center gap-1 text-xs text-slate-400">
                             <Clock className="h-3.5 w-3.5" />

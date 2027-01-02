@@ -26,6 +26,8 @@ const DEFAULT_ALLOWED = [
   "ikiru.ws",
   "v1.ikiru.ws",
   "cdn.ikiru.app",
+  "play.google.com",
+  "firecross.jp",
 ];
 
 function getAllowedHosts(): string[] {
